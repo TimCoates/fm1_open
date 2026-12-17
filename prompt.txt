@@ -1,0 +1,7 @@
+Update the behaviour of the keys in the screen shown when the GLO (Global) button is pressed as follows:
+* If playing, only implement a mute or solo change when reaching the end of a 16 step page.
+* If stopped, make the change immediately.
+* If a change is queued, show this by flashing / pulsing the display for that track.
+* Do not attempt to save / restore any queued changes, they relate only to the current session.
+* If multiple changes are queed, and this results in no change, do not show a pending change.
+Ask for any clarification before making changes.

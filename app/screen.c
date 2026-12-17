@@ -165,8 +165,9 @@ static const char *const seq_pages[] = {"1/8 BASIC", "2/8 STEP DETAILS", "3/8 RH
 static unsigned rec_down, rec_used;
 static uint32_t rec_ms;
 static int octave;
-static uint8_t mix_pending, mix_pending_mute, mix_pending_solo, mix_pending_solo_key;
-static uint8_t mix_last_step[GROOVE_TRACKS], mix_playing_seen;
+static uint8_t mix_pending;
+static uint8_t mix_target[GROOVE_TRACKS];
+static uint8_t mix_last_step;
 /* The editor cursor and the visible playback page are independent. Manual
  * paging/editing pins the view; SEQ resumes follow without moving the cursor. */
 static unsigned step_follow = 1, transport_seen;
@@ -930,101 +931,66 @@ static __attribute__((noinline)) void mix_draw(const struct groove_view v[8])
     if (cache->title_cache != bank) {
         cache->title_cache = bank;
         paint_fill(0, 32, 240, 33, BACK);
-        text(8, 35, "MIX  8 TRACKS", 1, TEXT, BACK);
-        text(8, 51, "KEYS 1-8 MUTE  9-16 SOLO", 1, DIM, BACK);
+        text(8, 35, "MIX", 1, TEXT, BACK);
     }
     for (unsigned i = 0; i < 16; ++i) {
         unsigned t = i & 7U, on = i < 8 ? v[t].muted : v[t].solo;
-        unsigned pending = (mix_pending & (1U << t)) &&
-                           (((mix_pending_solo_key >> t) & 1U) == (i >= 8));
-        unsigned pulse = pending && ((frame_time / 250U) & 1U);
-        uint32_t sig = on | ((t == track) << 1) | (pending << 2) | (pulse << 3);
+        /* Bit 2 selects solo; i >> 3 selects the tile's mute/solo row. */
+        unsigned pulse = ((mix_target[t] >> 3) & 1U) &
+                         (1U ^ (((mix_target[t] >> 2) ^ (i >> 3)) & 1U)) &
+                         ((frame_time >> 8) & 1U);
+        uint32_t sig = on | ((t == track) << 1) | (pulse << 2);
         if (sig == cache->tile_cache[i])
             continue;
         cache->tile_cache[i] = sig;
         unsigned x = 8 + (i % 4) * 57, y = 72 + (i / 4) * 29;
-        uint16_t bg = on ? colors[t] : PANEL;
+        uint16_t bg = on ? GREEN : PANEL;
+        if (pulse) bg = ACCENT;
         paint_fill(x, y, 53, 25, bg);
         if (t == track)
             frame(x, y, 53, 25, TEXT);
-        text(x + 7, y + 5, i < 8 ? "MUTE" : "SOLO", 1, on ? BACK : DIM, bg);
-        number(x + 37, y + 5, t + 1, 1, 1, on ? BACK : colors[t], bg);
-        if (pending)
-            frame(x, y, 53, 25, pulse ? ACCENT : DIM);
+        char label[3] = {i < 8 ? 'M' : 'S', (char)('1' + t), 0};
+        text(x + 7, y + 5, label, 1, on ? BACK : DIM, bg);
     }
-}
-static void mix_apply_target(unsigned t, unsigned muted, unsigned solo)
-{
-    struct groove_view v = {0};
-    groove_get_view(t, 0, &v);
-    if (v.muted == muted && v.solo == solo) return;
-    if (solo)
-        groove_mix_toggle(t, 1);
-    else if (muted)
-        groove_mix_toggle(t, 0);
-    else
-        groove_mix_toggle(t, v.muted ? 0 : 1);
 }
 static void mix_apply_pending(void)
 {
     for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
-        unsigned bit = 1U << t;
-        if (!(mix_pending & bit)) continue;
-        mix_apply_target(t, (mix_pending_mute & bit) != 0, (mix_pending_solo & bit) != 0);
+        if (!(mix_target[t] & 8U)) continue;
+        groove_mix_toggle(t, (mix_target[t] & 4U) != 0);
+        mix_target[t] = 0;
     }
-    mix_pending = mix_pending_mute = mix_pending_solo = mix_pending_solo_key = 0;
+    mix_pending = 0;
 }
-static void mix_transport_update(void)
+static void mix_transport_update(const struct groove_view *v)
 {
-    unsigned playing = 0, boundary = 0;
-    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
-        struct groove_view v = {0};
-        unsigned bit = 1U << t;
-        groove_get_view(t, 0, &v);
-        if (!v.playing) continue;
-        playing |= bit;
-        if (mix_playing_seen & bit) {
-            unsigned length = v.sequence_length;
-            unsigned distance = (v.play_step + length - mix_last_step[t]) % length;
-            unsigned to_boundary = 16U - (mix_last_step[t] & 15U);
-            if (distance && distance >= to_boundary) boundary = 1;
-        }
-        mix_last_step[t] = v.play_step;
-    }
-    mix_playing_seen = (uint8_t)playing;
-    if (mix_pending && (!playing || boundary)) mix_apply_pending();
+    unsigned step = v->play_step & 15U;
+    unsigned boundary = v->playing && transport_seen && step < mix_last_step;
+    mix_last_step = (uint8_t)step;
+    if (mix_pending && (!v->playing || boundary)) mix_apply_pending();
 }
 static void mix_key(unsigned t, unsigned solo_key, unsigned playing)
 {
     if (groove_track_role(t) == GROOVE_TRACK_OFF) return;
     struct groove_view v = {0};
     groove_get_view(t, 0, &v);
-    unsigned bit = 1U << t;
-    unsigned muted = mix_pending & bit ? (mix_pending_mute & bit) != 0 : v.muted;
-    unsigned solo = mix_pending & bit ? (mix_pending_solo & bit) != 0 : v.solo;
-    if (solo_key) {
-        solo = !solo;
-        if (solo) muted = 0;
-    } else {
-        muted = !muted;
-        if (muted) solo = 0;
+    unsigned state = mix_target[t], was_pending = (state & 8U) != 0;
+    unsigned current = v.muted | ((unsigned)v.solo << 1);
+    unsigned target = was_pending ? state & 3U : current;
+    unsigned changed = solo_key ? 2U : 1U;
+    target = target == changed ? 0 : changed;
+    if (target == current) {
+        if (was_pending) --mix_pending;
+        mix_target[t] = 0;
+        return;
     }
-    if (muted == v.muted && solo == v.solo) {
-        mix_pending &= (uint8_t)~bit;
-        mix_pending_mute &= (uint8_t)~bit;
-        mix_pending_solo &= (uint8_t)~bit;
-        mix_pending_solo_key &= (uint8_t)~bit;
-    } else if (playing) {
-        mix_pending |= (uint8_t)bit;
-        mix_pending_mute = (uint8_t)((mix_pending_mute & ~bit) | (muted ? bit : 0));
-        mix_pending_solo = (uint8_t)((mix_pending_solo & ~bit) | (solo ? bit : 0));
-        mix_pending_solo_key = (uint8_t)((mix_pending_solo_key & ~bit) | (solo_key ? bit : 0));
+    unsigned solo_action = (target & 2U) || (!target && !v.muted);
+    if (playing) {
+        if (!was_pending) ++mix_pending;
+        mix_target[t] = (uint8_t)(target | (solo_action << 2) | 8U);
     } else {
-        mix_apply_target(t, muted, solo);
-        mix_pending &= (uint8_t)~bit;
-        mix_pending_mute &= (uint8_t)~bit;
-        mix_pending_solo &= (uint8_t)~bit;
-        mix_pending_solo_key &= (uint8_t)~bit;
+        groove_mix_toggle(t, solo_action);
+        mix_target[t] = 0;
     }
 }
 static void radio_line(unsigned slot, unsigned y, const char *value, uint16_t color)
@@ -1847,8 +1813,8 @@ void groove_screen_init(void)
     memset(midi_seen, 0, sizeof midi_seen);
     memset(midi_until, 0, sizeof midi_until);
     previous_buttons = previous_keys = blocked_keys = retry_reset = 0;
-    mix_pending = mix_pending_mute = mix_pending_solo = mix_pending_solo_key = mix_playing_seen = 0;
-    memset(mix_last_step, 0, sizeof mix_last_step);
+    mix_pending = mix_last_step = 0;
+    memset(mix_target, 0, sizeof mix_target);
     glo_down = glo_used = ble_device = ble_was_linked = ble_view = ble_action = 0;
     ble_result = source_result = 0;
     ble_forget = ble_stage = ble_seconds = 0;
@@ -2711,7 +2677,7 @@ void groove_screen_control(void)
     if (error && !notice) { notice = error == 1 ? "RECORD STOPPED - MIDI QUEUE FULL" : "CHORD LIMIT - LAST NOTES KEPT"; notice_until = now + 2000U; }
     struct groove_view transport = {0};
     groove_get_view(track, cursor, &transport);
-    mix_transport_update();
+    mix_transport_update(&transport);
     cursor %= transport.sequence_length;
     if (transport.playing && !transport_seen && !(page == STEPS && seq_page) && page != STEP_EDIT && page != ACTIONS) step_follow = 1;
     if (!transport.playing && transport_seen && step_follow && !writing)
@@ -2912,7 +2878,9 @@ const void *groove_screen_web_targets(void)
     } else if (page == MIX) {
         for (unsigned i = 0; i < 16; ++i) {
             struct groove_view row; groove_get_view(i & 7U, cursor, &row);
-            unsigned on = i < 8 ? row.muted : row.solo;
+            unsigned state = mix_target[i & 7U];
+            unsigned on = state & 8U ? (state & (i < 8 ? 1U : 2U)) != 0
+                                     : i < 8 ? row.muted : row.solo;
             char label[16] = "T1 MUTE"; label[1] += i & 7U;
             if (i >= 8) memcpy(label + 3, "SOLO", 4);
             web_target(8 + i % 4 * 57, 72 + i / 4 * 29, 53, 25, 7, i >= 8, i & 7U, label, on, on ? "ON" : "OFF");
@@ -2942,7 +2910,11 @@ int groove_screen_web_adjust(unsigned context, unsigned action, unsigned index, 
     else if (action == 5) groove_adsr_enable(owner, delta > 0);
     else if (action == 7) {
         struct groove_view v; groove_get_view(owner, cursor, &v);
-        if ((index ? v.solo : v.muted) != (unsigned)(delta > 0)) groove_mix_toggle(owner, index);
+        unsigned state = mix_target[owner] & 8U ? mix_target[owner] & 3U
+                                                  : v.muted | ((unsigned)v.solo << 1);
+        unsigned bit = 1U << index;
+        if ((state & bit) != (delta > 0 ? bit : 0U))
+            mix_key(owner, index, v.playing);
     }
     else if (action == 8) sequence_length_adjust(delta);
     return 0;

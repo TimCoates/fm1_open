@@ -247,7 +247,7 @@
   "取消静音": "Unmute",
   "点琴键即可发声": "Ready to play",
   "LCD 点击编辑": "Click to edit the LCD",
-  "滚轮、＋／−或方向键按最小步长调节，网页试听实时生效。工程参数用“保存到设备”写入；MIDI 路由与时钟来源请在机身设置。": "Use the wheel, + / − or arrow keys for the smallest adjustment step. Changes apply to the browser preview immediately. Save to device writes project parameters; configure MIDI routing and clock sources on the instrument.",
+  "滚轮、＋／−或方向键按最小步长调节。播放中，静音／独奏变更排队至下一个 16 步边界；停止时立即生效。工程参数用“保存到设备”写入；MIDI 路由与时钟来源请在机身设置。": "Use the wheel, + / − or arrow keys for the smallest adjustment step. While playing, mute/solo changes queue for the next 16-step boundary; while stopped, they apply immediately. Save to device writes project parameters; configure MIDI routing and clock sources on the instrument.",
   "SEQ 的 MIDI TRACK 页：K1 选 SEQ／ARP 的 LOCAL／BOTH／MIDI 输出，K2 选输出通道，K3 选端口，K4 开关 KEY OUT。MIDI ROUTING 页：K1 为 LOCAL，K2 为 CLK OUT，K3 选 THRU IN，K4 选 THRU OUT。SYNC 页 K4 选时钟来源。这些偏好独立于工程；网页仅预览，不向实际 MIDI 端口外发，实机请通过机身设置。": "On SEQ MIDI TRACK, K1 selects LOCAL / BOTH / MIDI for SEQ/ARP, K2 selects the output channel, K3 selects ports and K4 toggles KEY OUT. On MIDI ROUTING, K1 is LOCAL, K2 is CLK OUT, K3 selects THRU IN and K4 selects THRU OUT. SYNC K4 selects the clock source. These preferences are separate from projects. The browser previews them without sending to external MIDI ports; configure the instrument on its panel.",
   "LCD 数值直接编辑": "Edit LCD values directly",
   "启用强制烧录并重新连接": "Enable force flash and reconnect",

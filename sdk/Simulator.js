@@ -19,7 +19,7 @@
         this.c = new WebAssembly.Instance(new WebAssembly.Module(wasm), {}).exports;
         const c = this.c; c._initialize();
         if (snapshot) {
-          if (snapshot.byteLength % 65536 || snapshot.byteLength < c.memory.buffer.byteLength || snapshot.byteLength > 33554432) throw Error('仿真状态无效');
+          if (snapshot.byteLength % 65536 || snapshot.byteLength < c.memory.buffer.byteLength || snapshot.byteLength > 33554432) throw Error('Invalid simulator state');
           c.memory.grow((snapshot.byteLength - c.memory.buffer.byteLength) / 65536);
           new Uint8Array(c.memory.buffer).set(new Uint8Array(snapshot));
         } else {
@@ -37,12 +37,12 @@
           case 'panic': c.sim_panic(); break;
           case 'tapTempo': c.sim_tap_tempo(); break;
           case 'select': result=c.sim_select(message.track,message.source); break;
-          case 'open': result=c.sim_open(message.page); if(result)throw Error('当前音源不支持此编辑页。'); break;
+          case 'open': result=c.sim_open(message.page); if(result)throw Error('The current engine does not support this editing page.'); break;
           case 'preset': result=c.sim_preset(message.index); break;
           case 'step': result=c.sim_step(message.index,message.toggle?1:0); break;
           case 'lcd': result=c.sim_lcd(message.context,message.action,message.index,message.owner,message.delta); break;
           case 'midi':
-            if (!message.data || message.data.length>1024) throw Error('MIDI 数据无效');
+            if (!message.data || message.data.length>1024) throw Error('Invalid MIDI data');
             new Uint8Array(c.memory.buffer,c.sim_file(),message.data.length).set(message.data);
             result=c.sim_midi(message.data.length); break;
           case 'export':
@@ -67,17 +67,17 @@
             }
             break;
           case 'import':
-            if (!message.data || (message.timbre?message.data.length!==223:message.patch?message.data.length!==156:![4048,4064,4264].includes(message.data.length))) throw Error('文件长度无效');
+            if (!message.data || (message.timbre?message.data.length!==223:message.patch?message.data.length!==156:![4048,4064,4264].includes(message.data.length))) throw Error('Invalid file length');
             new Uint8Array(c.memory.buffer,c.sim_file(),message.data.length).set(message.data);
             result=message.timbre?c.sim_timbre_import():message.patch?c.sim_patch_import():c.sim_import(message.data.length); break;
           case 'library-read':
             result=c.sim_library_read(message.bank);if(!result)data=new Uint8Array(c.memory.buffer,c.sim_file(),4096).slice();break;
           case 'library-write':
-            if(!(message.data instanceof Uint8Array)||message.data.length!==4096)throw Error('音色库长度无效');
+            if(!(message.data instanceof Uint8Array)||message.data.length!==4096)throw Error('Invalid voice bank length');
             new Uint8Array(c.memory.buffer,c.sim_file(),4096).set(message.data);result=c.sim_library_write(message.bank);break;
           case 'clear': c.sim_clear(); break;
           case 'samples': {
-            if (!(message.data instanceof Uint8Array) || message.data.length<512 || message.data.length>446464) throw Error('采样库长度无效');
+            if (!(message.data instanceof Uint8Array) || message.data.length<512 || message.data.length>446464) throw Error('Invalid sample bank length');
             const flash=new Uint8Array(c.memory.buffer,c.sim_flash()+69632,466944),previous=flash.slice();
             // Keep the final 20480 bytes (DX7 library and per-project tuning). The full backup
             // still permits rollback of a pre-cap bank on validation failure.
@@ -90,9 +90,9 @@
             break;
           }
           case 'tick': for(let i=0;i<Math.min(32,message.blocks>>>0);i++)c.sim_render();break;
-          default: throw Error('未知仿真操作');
+          default: throw Error('Unknown simulator operation');
         }
-        if(result)throw Error(result===-8?'内存不足，当前项目保持不变':'当前音源或参数不支持此操作');
+        if(result)throw Error(result===-8?'Insufficient memory. The current project is unchanged':'The current engine or parameter does not support this operation');
         return data;
       }
       projectRevision(){return this.c.sim_edit_revision()+':'+this.c.sim_project_revision();}
@@ -204,10 +204,12 @@
 
   if (typeof document === 'undefined') return;
   const $ = id=>document.getElementById(id), sources=['DX7','303','808','PSG','PLUCK','SAMPLER'];
+  const setText=(node,value)=>{node.textContent=String(value??'');};
+  const setAttr=(node,name,value)=>node.setAttribute(name,String(value??''));
   const storageKey='fm1.simulator.flash.v4',pending=new Map();
   let context,node,gain,analyser,meterData,state,workspace,preview,wasm,ready=false,starting=false,audioOn=false,handoff=false,sequence=0,selectedFile,fileRevision=0,voices=[],midiInput,midiAccess,midiConnecting=false,presetBusy=false;
   const waiting=[],wakingKeys=new Map();let startTask,wakingPlay,muted=false;
-  const say=text=>{FM1I18n.text($('sim-status'),text);};
+  const say=text=>{setText($('sim-status'),text);};
   const image=$('sim-screen').getContext('2d'),pixels=image.createImageData(240,240);
   const rgb5=new Uint8ClampedArray(32),rgb6=new Uint8ClampedArray(64);
   for(let i=0;i<32;i++)rgb5[i]=i*255/31;
@@ -221,13 +223,13 @@
     $('sim-start').disabled=starting||!ready;
     $('sim-play-control').disabled=starting||!ready;
     $('sim-midi').disabled=!ready||midiConnecting||!navigator.requestMIDIAccess;
-    FM1I18n.text($('sim-start'),starting?'正在开启声音…':muted?'取消静音':'静音');
+    setText($('sim-start'),starting?'Enabling sound…':muted?'Unmute':'Mute');
     $('sim-start').setAttribute('aria-pressed',String(muted));
     $('sim-patch-export').disabled=!ready||!state||state[8+state[0]*20]!==0;
     $('sim-file-apply').disabled=!ready||!selectedFile||(selectedFile.patch&&(!state||state[8+state[0]*20]!==0));
     $('sim-placeholder').hidden=ready;
-    FM1I18n.text($('sim-engine-state'),ready?'面板已就绪':'正在载入');
-    FM1I18n.text($('sim-audio-state'),audioOn?'声音已开启':muted?'静音编辑':'点琴键即可发声');
+    setText($('sim-engine-state'),ready?'Panel ready':'Loading');
+    setText($('sim-audio-state'),audioOn?'Sound enabled':muted?'Silent editing':'Ready to play');
     $('sim-engine-state').hidden=ready;$('sim-audio-state').hidden=!ready;
     for(const id of ['sim-preset-prev','sim-preset-next','sim-factory','sim-factory-load'])$(id).disabled=!ready||presetBusy;
     $('sim-preset-prev').disabled||=!!workspace?.factory&&workspace.slot===0;
@@ -258,24 +260,24 @@
     finally{syncChecking=false;renderSync();}
   }
   function renderSync(){
-    let title='网页试听 · 未连接设备',detail='',style='preview';
-    if(syncDevice.mode==='update')title='设备已连接用于更新 · 网页试听独立';
+    let title='Browser preview · no device',detail='',style='preview';
+    if(syncDevice.mode==='update')title='Device connected for update · separate browser preview';
     if(syncDevice.mode==='library'){
       const changed=deviceSnapshot&&(!comparisonMatches||comparedRevision!==workspace?.revision);
-      title=!deviceSnapshot?'设备已连接 · 请读取项目':changed?'网页修改未写入设备':deviceSnapshotKind==='save'?'已保存到设备 · 校验通过':'已读取设备项目';
+      title=!deviceSnapshot?'Device connected · read a project to edit':changed?'Browser edits not saved to device':deviceSnapshotKind==='save'?'Saved to device · verified':'Device project loaded';
       style=!deviceSnapshot?'preview':changed?'pending':'verified';
-      detail='网页修改需手动保存；实机更改后请重新读取。';
+      detail='Save browser edits manually. Read again after changes on the device.';
       if(deviceSnapshot&&ready&&comparedRevision!==workspace?.revision&&!syncTimer&&!syncChecking)
         syncTimer=setTimeout(compareDeviceSnapshot,120);
     }
     if(syncDevice.connection){
-      title=syncDevice.connection.failed?'设备连接失败':'正在连接设备…';
+      title=syncDevice.connection.failed?'Device connection failed':'Connecting to device…';
       detail=syncDevice.connection.message;style='pending';
     }
     const text=title+'|'+detail+'|'+style;
     if(text===syncText)return;syncText=text;
     $('device-sync-status').dataset.state=style;
-    FM1I18n.text($('device-sync-title'),title);FM1I18n.text($('device-sync-detail'),detail);
+    setText($('device-sync-title'),title);setText($('device-sync-detail'),detail);
   }
   document.addEventListener('fm1-device-state',event=>{
     const changed=event.detail.epoch!==syncDevice.epoch;syncDevice=event.detail;
@@ -292,7 +294,7 @@
   }
   function send(type,args={}){if(ready)dispatch({type,...args});}
   function request(type,args={}) {
-    if(!ready)return Promise.reject(Error('仿真尚未载入'));
+    if(!ready)return Promise.reject(Error('The simulator is not loaded yet'));
     // These operations release/reset the C controls. Clear their page-side
     // owners too, so a stale latch cannot suppress the next press.
     if(['select','import','clear','open','step'].includes(type))release();
@@ -300,7 +302,7 @@
     // still waiting for audio permission on the previous project.
     if(type==='preset'){wakingPlay=undefined;wakingKeys.clear();}
     const id=++sequence;return new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>{pending.delete(id);reject(Error('仿真操作超时'));},7000);
+      const timer=setTimeout(()=>{pending.delete(id);reject(Error('Simulator operation timed out'));},7000);
       pending.set(id,{resolve,reject,timer});dispatch({type,id,...args});
     });
   }
@@ -325,29 +327,29 @@
     if(before&&contextChanged){
       wakingPlay=undefined;wakingKeys.clear();
       const pageTips={
-        0:'总览：SELECT 选轨，K3（STEP）选步；PRESETS 换预设，ALGORITHM／K2 换音源。',
-        1:'SEQ：ALGORITHM 翻底部八页，PRESETS 选步，SELECT 选轨，OCT−／OCT+ 换步进页；SYNC / LOOP 页设时钟，TRACK ROLE 页设角色与输入通道，长按 SEQ 复制与更多。',
-        2:'FM 详细编辑：黑键选择算子／音高／全局，SELECT 翻参数页，K1–K4 调节；长按 OP 键开关算子。',
-        3:fm?'FM 总包络：K1 起音，K2 衰减，K3 保持，K4 释放；各算子包络在 EDIT 详细编辑页调节。':'非 FM 包络：K1–K4 调屏幕列出的真实参数，SELECT 选轨；鼓／采样用 PRESETS 或白键选声部，重新触发试听。',
-        4:fm?'FM LFO：SELECT 翻参数页，K1–K4 调节；LFO 返回演奏。':'轨道 LFO：K1 速度，K2 深度，K3 音量／声像，K4 波形；深度 0 为关闭，SELECT 选轨。参数随项目和音色保存。',
-        5:'音色编辑：K1–K4 调当前四项；短按 EDIT 打开的常用页用 SELECT 选轨，长按后的细调页用 SELECT 翻页。PRESETS 选音色／鼓声部。',
-        6:'混音：白键 1–8 静音、9–16 独奏，同轨互斥；SELECT 选轨，K1–K4 调当前四轨组音量。',
-        7:'蓝牙：K1 总开关，K2 音频，K3 BLE 角色，K4 时钟；PRESETS 选屏幕下方操作，SAVE 执行，清除配对需再次确认。无线连接请在实机操作。',
-        8:'保存项目：SELECT／PRESETS 选 USER 槽，再按 SAVE 保存；覆盖其他已有槽需确认，成功后自动返回。',
-        9:'FM 音色命名：SELECT 选字符，K1 改字符；EDIT 返回编辑，HOME 返回轨道。',
-        10:'效果：PRESETS 切 TRACK／SHARED／DELAY。DELAY 页 K1 开关 SYNC、K2 调分频或毫秒、K3 调 BPM、K4 调反馈；连按 SEQ 或 TAP 打拍。',
-        11:'音源预览：ALGORITHM／K2／SELECT／PRESETS 选择，SAVE 确认，HOME 取消；确认前保留当前音色。',
-        12:'复制与粘贴：SELECT 选操作，SAVE 执行；复制后自动选中 PASTE。PRESETS／K2 选目标步，OCT−／OCT+ 选目标页，再按一次 SAVE 粘贴。',
-        15:'FM 常用参数：K1 算法、K2 反馈、K3 移调、K4 音量；PRESETS 换当前轨音色。短按 EDIT 返回，长按进细调。',
-        17:'ARP：短按开关，长按调参数；ALGORITHM 翻页，第一页调分频／方向／音域／门长，第二页调 Swing／Hold。SELECT 选轨，开关和参数随项目保存，不保存按住的音符。',
-        16:'预设列表：PRESETS／SELECT 直接载入，PLAY 载入播放，SAVE 打开项目保存；K1 选 USER／FACTORY。切换直接生效，不提示保存。'
+        0:'HOME: SELECT chooses a track; K3 (STEP) selects a step; PRESETS changes projects; ALGORITHM / K2 changes engines.',
+        1:'SEQ: ALGORITHM changes the eight bottom pages; PRESETS selects a step, SELECT a track, OCT− / OCT+ a step page. SYNC / LOOP sets the clock; TRACK ROLE sets roles and input channels. Hold SEQ for copy and more.',
+        2:'Full FM editing: black keys choose operators / pitch / global. SELECT changes pages; K1–K4 adjust parameters. Hold an OP key to enable / disable it.',
+        3:fm?'Global FM envelope: K1 attack, K2 decay, K3 sustain, K4 release. Edit each operator’s envelope in the full EDIT page.':'Non-FM envelope: K1–K4 edit the supported parameters shown on screen; SELECT chooses a track. For drums / samples, PRESETS or white keys select a part. Retrigger notes to hear changes.',
+        4:fm?'FM LFO: SELECT changes parameter pages, K1–K4 adjust them. LFO returns to playing.':'Track LFO: K1 rate, K2 depth, K3 volume / pan, K4 waveform. Depth 0 is off; SELECT chooses a track. Settings are saved with projects and track sounds.',
+        5:'Sound editor: K1–K4 adjust four parameters. SELECT chooses tracks on the common page (tap EDIT) or parameter pages in full editing (hold EDIT). PRESETS selects sounds / drum parts.',
+        6:'Mixer: white keys 1–8 mute, 9–16 solo; mute / solo are exclusive per track. SELECT chooses a track; K1–K4 adjust the four-track group.',
+        7:'Bluetooth: K1 master switch, K2 audio, K3 BLE role, K4 clock. PRESETS selects the on-screen action; SAVE executes it. Pairing reset needs a second confirmation. Make wireless connections on the device.',
+        8:'Save project: SELECT / PRESETS chooses a USER slot; SAVE writes it. Replacing another occupied slot requires confirmation. The panel returns after saving.',
+        9:'FM patch name: SELECT chooses a character, K1 changes it. EDIT returns to editing; HOME returns to tracks.',
+        10:'Effects: PRESETS selects TRACK / SHARED / DELAY. On DELAY: K1 toggles SYNC, K2 sets division or milliseconds, K3 BPM, K4 feedback; tap SEQ or TAP for tempo.',
+        11:'Engine preview: choose with ALGORITHM / K2 / SELECT / PRESETS. SAVE confirms; HOME cancels. The current sound is kept until confirmation.',
+        12:'Copy / paste: SELECT chooses an action; SAVE executes it. Copy automatically selects PASTE. PRESETS / K2 choose the target step, OCT− / OCT+ the target page; press SAVE once to paste.',
+        15:'Common FM parameters: K1 algorithm, K2 feedback, K3 transpose, K4 level. PRESETS changes the track sound. Tap EDIT to return; hold for details.',
+        17:'ARP: tap to toggle, hold for settings. ALGORITHM changes pages: rate / direction / range / gate, then Swing / Hold. SELECT chooses a track. Enable and settings are saved with the project; held notes are not.',
+        16:'Preset list: PRESETS / SELECT loads immediately, PLAY loads and plays, SAVE opens project saving. K1 chooses USER / FACTORY. Preset changes are immediate, with no save prompt.'
       };
       if(pageTips[state[1]])say(pageTips[state[1]]);
     }
     if(contextChanged){
       for(const button of document.querySelectorAll('[data-sim-page]'))button.setAttribute('aria-pressed',String(Number(button.dataset.simPage)===state[1]||(Number(button.dataset.simPage)===15&&state[1]===5)));
-      const presetUse={0:'换整套预设',1:'选步进',3:fm?'开关 FM 包络':[2,5].includes(state[8+state[0]*20])?'选择鼓／采样声部':'此页不使用',4:'此页不使用',5:'换当前轨音色／鼓声部',8:'选保存槽位',10:'切换轨道发送／共用细调',12:'选步进',13:'选步进',15:'换当前轨音色',16:'选整套预设',17:'此页不使用'};
-      FM1I18n.text($('sim-context'),'面板 PRESETS 旋钮：'+(presetUse[state[1]]||'以屏幕下方标签为准')+'。网页“内置预设”始终切换整套项目。');
+      const presetUse={0:'change the whole preset',1:'choose a step',3:fm?'toggle the FM envelope':[2,5].includes(state[8+state[0]*20])?'select a drum / sample part':'unused on this page',4:'unused on this page',5:'change the track sound / drum part',8:'choose a save slot',10:'switch track sends / shared settings',12:'choose a step',13:'choose a step',15:'change the track sound',16:'choose a whole preset',17:'unused on this page'};
+      setText($('sim-context'),'Panel PRESETS knob: '+(presetUse[state[1]]||'follow the labels below the screen')+'. The “Factory presets” selector always changes the whole project.');
     }
     updateScreenControls(message.screen,contextChanged);
     if(message.pixels)for(let band=0,source=0;band<15;){
@@ -364,24 +366,24 @@
     if(message.workspace){
       workspace=message.workspace;
       if(!oldWorkspace||workspace.name!==oldWorkspace.name)$('sim-current-project').textContent=workspace.name||'UNTITLED';
-      if(!oldWorkspace||workspace.dirty!==oldWorkspace.dirty)FM1I18n.text($('sim-project-note'),workspace.dirty?'工作区有修改':'工作区未修改');
+      if(!oldWorkspace||workspace.dirty!==oldWorkspace.dirty)setText($('sim-project-note'),workspace.dirty?'Workspace has changes':'Workspace unchanged');
       if(!oldWorkspace||workspace.slot!==oldWorkspace.slot||workspace.factory!==oldWorkspace.factory)$('sim-factory').value=workspace.factory?String(workspace.slot):'';
       renderSync();
     }
     const count=Math.min(4,Math.ceil(message.countIn/4));
-    const recording=state[16]&&state[17]!==1?'等待外部 MIDI 时钟；在 SEQ 的 SYNC / LOOP 页可切回 INT。':state[4]?
-      count?'预备拍：'+count+'；下一小节开始录音。':state[14]?'实时录音：弹琴录入，REC 结束录音。':'步进录入：每次弹琴写入编辑步，REC 结束录入。':state[14]?'正在播放；绿色是播放位置，选中框是编辑位置。':'已停止；REC 开始步进录入，PLAY 播放。';
+    const recording=state[16]&&state[17]!==1?'Waiting for external MIDI clock. Choose INT on SEQ’s SYNC / LOOP page to use internal tempo.':state[4]?
+      count?'Count-in: '+count+'; recording starts next bar.':state[14]?'Live recording: play notes; press REC to finish.':'Step recording: each played note enters the edit step; press REC to finish.':state[14]?'Playing: green marks playback; the outline marks the edit position.':'Stopped: REC starts step recording; PLAY starts playback.';
     $('sim-record-state').hidden=!(state[4]||(state[16]&&state[17]!==1));
-    if($('sim-record-state').dataset.message!==recording){$('sim-record-state').dataset.message=recording;FM1I18n.text($('sim-record-state'),recording);}
+    if($('sim-record-state').dataset.message!==recording){$('sim-record-state').dataset.message=recording;setText($('sim-record-state'),recording);}
     if(!before||before[14]!==state[14]){
-      FM1I18n.text($('sim-play-control'),state[14]?'暂停':'播放');
+      setText($('sim-play-control'),state[14]?'Pause':'Play');
       $('sim-play-control').setAttribute('aria-pressed',String(!!state[14]));
     }
     if(selectionChanged){$('sim-track').value=state[0];$('sim-source').value=state[8+state[0]*20];}
     for(let t=0;t<8;t++){
       const at=8+t*20,{button,source,level,dots}=ui.tracks[t];
       if(!before||before[0]!==state[0])button.classList.toggle('selected',state[0]===t);
-      if(!before||before[at]!==state[at])FM1I18n.text(source,sources[state[at]]);
+      if(!before||before[at]!==state[at])setText(source,sources[state[at]]);
       if(!before||before[at+3]!==state[at+3])level.style.setProperty('--level',(state[at+3]/127*100)+'%');
       for(let byte=0;byte<8;byte++){
         const mask=at+12+byte,changed=before?before[mask]^state[mask]:255;
@@ -393,7 +395,7 @@
         if(before&&before[at+6]&&before[at+7]<64)dots[before[at+7]].classList.remove('play');
         if(state[at+6]&&state[at+7]<64)dots[state[at+7]].classList.add('play');
       }
-      if(!before||before[at+4]!==state[at+4]||before[at+5]!==state[at+5]||before[209+t]!==state[209+t]||before[217+t]!==state[217+t])FM1I18n.attr(button,'title','轨道 '+(t+1)+' · '+state[209+t]+' 步'+(state[217+t]!==state[209+t]?' · 下轮 '+state[217+t]+' 步':'')+(state[at+4]?' · 静音':'')+(state[at+5]?' · 独奏':''));
+      if(!before||before[at+4]!==state[at+4]||before[at+5]!==state[at+5]||before[209+t]!==state[209+t]||before[217+t]!==state[217+t])setAttr(button,'title','Track '+(t+1)+' · '+state[209+t]+' steps'+(state[217+t]!==state[209+t]?' · next loop: '+state[217+t]+' steps':'')+(state[at+4]?' · muted':'')+(state[at+5]?' · solo':''));
     }
     for(const [button,at]of ui.leds)if(!before||before[at]!==state[at])button.classList.toggle('lit',!!state[at]);
     if(message.flash){try{localStorage.setItem(storageKey,encode(message.flash));$('sim-storage-warning').hidden=true;}catch(_){$('sim-storage-warning').hidden=false;}}
@@ -465,12 +467,12 @@
       const target=(x,y,w,h,label,fn)=>{
         const button=document.createElement('button');button.className='lcd-target';
         Object.assign(button.style,{left:x/2.4+'%',top:y/2.4+'%',width:w/2.4+'%',height:h/2.4+'%'});
-        FM1I18n.attr(button,'aria-label',label);FM1I18n.attr(button,'title',label);
+        setAttr(button,'aria-label',label);setAttr(button,'title',label);
         button.onclick=()=>action(fn);host.append(button);return button;
       };
       if(state[1]===0){
         for(let t=0;t<8;t++){
-          target(5,48+t*18,72,16,'轨道 '+(t+1),()=>select(t,6));
+          target(5,48+t*18,72,16,'Track '+(t+1),()=>select(t,6));
           for(let i=0;i<16;i++){
             const step=screen.first+i;
             if(step>=state[209+t])continue;
@@ -522,18 +524,18 @@
   }
   async function boot() {
     try {
-      if(!globalThis.WebAssembly||!globalThis.crypto?.subtle)throw Error('此预览环境不支持仿真。请保存 HTML 后，用电脑 Chrome 或 Edge 打开。');
-      wasm=await FM1Web.assetBytes(FM1_SIMULATOR,2097152,'仿真文件校验失败，请重新下载完整工作台。');
+      if(!globalThis.WebAssembly||!globalThis.crypto?.subtle)throw Error('This preview cannot run the simulator. Save the HTML and open it in desktop Chrome or Edge.');
+      wasm=await FM1Web.assetBytes(FM1_SIMULATOR,2097152,'Simulator verification failed. Download the complete workbench again.');
       let flash;try{const saved=localStorage.getItem(storageKey);if(saved)flash=decode(saved);}catch(_){}
       preview=new globalThis.FM1SimulatorCore(wasm,flash);
       ready=true;receive(preview.frame(true));availability();setVolume(Number($('sim-volume').value));
       $('sim-factory').replaceChildren();
-      const choose=document.createElement('option');choose.value='';FM1I18n.text(choose,'选择内置预设…');choose.disabled=true;$('sim-factory').append(choose);
+      const choose=document.createElement('option');choose.value='';setText(choose,'Choose a factory preset…');choose.disabled=true;$('sim-factory').append(choose);
       (await request('factories')).forEach((name,index)=>{
         const option=document.createElement('option');option.value=index;option.textContent=String(index+1).padStart(2,'0')+' · '+name;$('sim-factory').append(option);
       });
       $('sim-factory').value=workspace?.factory?String(workspace.slot):'';availability();
-      say('已就绪，点琴键或播放即可试听。');
+      say('Ready. Press a key or Play to listen.');
       const blockFrames=preview.c.sim_block_frames();
       let last=performance.now(),frames=0;
       setInterval(()=>{
@@ -544,7 +546,7 @@
         if(preview){preview.command({type:'tick',blocks});receive(preview.frame());}
         else if(context?.state!=='running')send('tick',{blocks});
       },20);
-    }catch(error){say(error.message);FM1I18n.text($('sim-engine-state'),'载入失败');FM1I18n.text($('sim-placeholder'),error.message);}
+    }catch(error){say(error.message);setText($('sim-engine-state'),'Loading failed');setText($('sim-placeholder'),error.message);}
   }
   function updateMeter() {
     let peak=0;
@@ -567,27 +569,27 @@
     starting=true;availability();let candidate;
     try {
       if(node) {
-        if(target&&context.state!=='running')await deadline(context.resume(),2500,'浏览器未开启声音，编辑仍可使用。');
+        if(target&&context.state!=='running')await deadline(context.resume(),2500,'The browser did not enable audio. Editing is still available.');
         audioOn=target;setVolume(Number($('sim-volume').value));
-        say(audioOn?'声音已开启，可用“试听音量”调节。':'声音已关闭，面板与编辑继续运行。');return;
+        say(audioOn?'Sound enabled. Adjust the Monitor volume slider.':'Sound disabled. The panel and editor continue running.');return;
       }
-      if(!globalThis.AudioContext||!globalThis.AudioWorkletNode)throw Error('浏览器不支持音频线程，请使用电脑 Chrome 或 Edge；当前面板仍可编辑。');
+      if(!globalThis.AudioContext||!globalThis.AudioWorkletNode)throw Error('Audio worklets are unavailable. Use desktop Chrome or Edge; the panel can still be edited.');
       context=new AudioContext({sampleRate:44100,latencyHint:'interactive'});
-      await deadline(context.resume(),2500,'浏览器未允许播放声音，面板仍可编辑。');
-      await deadline(context.audioWorklet.addModule('data:text/javascript;charset=utf-8,'+encodeURIComponent(globalThis.FM1SimulatorAudioSource)),3500,'音频模块载入超时，面板仍可编辑。');
+      await deadline(context.resume(),2500,'Audio playback was not allowed. The panel can still be edited.');
+      await deadline(context.audioWorklet.addModule('data:text/javascript;charset=utf-8,'+encodeURIComponent(globalThis.FM1SimulatorAudioSource)),3500,'Audio module loading timed out. The panel can still be edited.');
       handoff=true;
       candidate=new AudioWorkletNode(context,'fm1-engine',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[2],processorOptions:{wasm,snapshot:preview.c.memory.buffer.slice(0)}});
       gain=context.createGain();gain.gain.value=0;
       analyser=context.createAnalyser();analyser.fftSize=512;meterData=new Float32Array(analyser.fftSize);
       candidate.connect(gain).connect(analyser).connect(context.destination);
       await deadline(new Promise((resolve,reject)=>{
-        candidate.onprocessorerror=()=>reject(Error('音频线程启动失败，面板仍可编辑。'));
+        candidate.onprocessorerror=()=>reject(Error('Audio thread failed to start. The panel can still be edited.'));
         candidate.port.onmessage=e=>{if(e.data.type==='ready')resolve();else receive(e.data);};
-      }),3500,'音频线程没有响应，面板仍可编辑。');
+      }),3500,'Audio thread did not respond. The panel can still be edited.');
       node=candidate;preview=null;audioOn=true;
-      node.onprocessorerror=()=>{ready=false;audioOn=false;availability();say('音频线程已停止。请重新载入页面；已保存到本地槽的项目仍在。');};
-      context.onstatechange=()=>{if(context.state!=='running'){audioOn=false;setVolume(Number($('sim-volume').value));say('声音暂时中断，编辑仍可使用。点琴键或重新播放以恢复声音。');}availability();};
-      setVolume(Number($('sim-volume').value));say('声音已开启，面板状态和编辑已保留。');
+      node.onprocessorerror=()=>{ready=false;audioOn=false;availability();say('Audio thread stopped. Reload the page; projects saved in local slots are retained.');};
+      context.onstatechange=()=>{if(context.state!=='running'){audioOn=false;setVolume(Number($('sim-volume').value));say('Audio was interrupted; editing is still available. Press a key or restart playback to resume sound.');}availability();};
+      setVolume(Number($('sim-volume').value));say('Sound enabled. Your panel state and edits were preserved.');
     }catch(error){
       candidate?.disconnect();candidate?.port.close();
       if(!node&&context)await deadline(context.close().catch(()=>{}),500,'').catch(()=>{});
@@ -653,11 +655,11 @@
   function release(){wakingPlay=undefined;wakingKeys.clear();for(const timer of pulseTimers.values())clearTimeout(timer);pulseTimers.clear();holders.clear();latched.clear();held.clear();send('release');for(const e of ui.holds){e.classList.remove('held','latched');e.setAttribute('aria-pressed','false');}}
   function feedback(kind,index,element){
     if(((kind===0&&index===11)||(kind===10&&index===15))&&state?.[1]===10&&lcdScreen?.knobs?.[0]?.[0]==='SYNC'){
-      say('DELAY 页连按 SEQ 或 TAP 设置 BPM；外部 MIDI 时钟下速度只读。');return;
+      say('On DELAY, tap SEQ or TAP to set BPM. External MIDI tempo is read-only.');return;
     }
     if(kind===0){
-    if(state?.[1]===7){say('蓝牙：K1 总开关，K2 音频，K3 BLE 角色，K4 时钟；PRESETS 选屏幕下方操作，SAVE 执行，清除配对需再次确认。无线连接请在实机操作。');return;}
-    const tips={2:'FX：SELECT 选轨，K1 混响、K2 延迟，0 关闭发送；PRESETS 切换细调页。',3:'SEL：DX7 算子键盘缩放；其他音源打开音高参数页。',10:'ARP：短按开关，长按调参数；ALGORITHM 翻页，第一页调分频／方向／音域／门长，第二页调 Swing／Hold。SELECT 选轨，开关和参数随项目保存，不保存按住的音符。',11:'SEQ：ALGORITHM 翻底部参数页，PRESETS 选步；RHYTHM/REC 页 K4 选循环长度。再按 SEQ 返回基础页并恢复跟随。'};if(tips[index])say(tips[index]);}}
+    if(state?.[1]===7){say('Bluetooth: K1 master switch, K2 audio, K3 BLE role, K4 clock. PRESETS selects the on-screen action; SAVE executes it. Pairing reset needs a second confirmation. Make wireless connections on the device.');return;}
+    const tips={2:'FX: SELECT chooses a track; K1 reverb, K2 delay, 0 disables sends. PRESETS switches to detailed settings.',3:'SEL: DX7 operator keyboard scaling; opens pitch parameters for other engines.',10:'ARP: tap to toggle, hold for settings. ALGORITHM changes pages: rate / direction / range / gate, then Swing / Hold. SELECT chooses a track. Enable and settings are saved with the project; held notes are not.',11:'SEQ: ALGORITHM changes bottom parameter pages; PRESETS selects a step. K4 on RHYTHM/REC selects loop length. Press SEQ again for BASIC and playback follow.'};if(tips[index])say(tips[index]);}}
   function latch(item){latched.has(item)?latched.delete(item):latched.add(item);syncHolds();}
   function pulse(kind,index) {
     const owner='click:'+kind+':'+index;clearTimeout(pulseTimers.get(owner));
@@ -686,7 +688,7 @@
       const button=document.createElement('button');button.id='sim-track-'+t;button.className='track-tile';button.dataset.sim='';button.disabled=true;
       button.innerHTML='<span class="track-number">'+String(t+1).padStart(2,'0')+'</span><span class="track-source"></span><span class="track-level"></span><span class="track-steps">'+'<i></i>'.repeat(64)+'</span>';
       button.addEventListener('click',()=>select(t,6).catch(e=>say(e.message)));$('sim-tracks').append(button);
-      const option=document.createElement('option');option.value=t;FM1I18n.text(option,'轨道 '+(t+1));$('sim-track').append(option);
+      const option=document.createElement('option');option.value=t;setText(option,'Track '+(t+1));$('sim-track').append(option);
     }
     sources.forEach((name,type)=>{const option=document.createElement('option');option.value=type;option.textContent=name;$('sim-source').append(option);});
     // Control positions follow the FM-1 faceplate. HTML shapes and handlers are
@@ -694,7 +696,7 @@
     const encoders=[['MASTER',-1,105,100],['SELECT',0,215,100],['PRESETS',6,105,205],['ALGORITHM',1,215,205],['KNOB 1',2,610,100],['KNOB 2',3,714,100],['KNOB 3',4,818,100],['KNOB 4',5,922,100]];
     for(const [label,index,x,y]of encoders){
       const box=document.createElement('div');box.className='encoder';box.style.left=(x/10)+'%';box.style.top=(y/6.24)+'%';
-      box.innerHTML='<span>'+label+'</span><button class="dial" data-sim disabled aria-label="'+label+'：拖动、滚轮或点击调节"><i></i></button><div class="detents"><button data-sim disabled aria-label="'+label+' 减少">−</button><button data-sim disabled aria-label="'+label+' 增加">＋</button></div>';
+      box.innerHTML='<span>'+label+'</span><button class="dial" data-sim disabled aria-label="'+label+': drag, scroll or click to adjust"><i></i></button><div class="detents"><button data-sim disabled aria-label="'+label+' decrease">−</button><button data-sim disabled aria-label="'+label+' increase">＋</button></div>';
       const dial=box.querySelector('.dial'),buttons=box.lastElementChild.querySelectorAll('button');dial.dataset.encoder=index;
       if(index<0){dial.id='sim-master';dial.setAttribute('role','slider');dial.setAttribute('aria-valuemin','0');dial.setAttribute('aria-valuemax','100');}
       let angle=0,lastY=0,moved=false;
@@ -706,15 +708,15 @@
       dial.addEventListener('pointerup',event=>{if(dial.hasPointerCapture(event.pointerId)&&!moved)turn(event.shiftKey?-1:1);});
       dial.addEventListener('click',event=>{if(event.detail===0)turn(event.shiftKey?-1:1);});
       dial.addEventListener('keydown',event=>{if(['ArrowUp','ArrowRight','ArrowDown','ArrowLeft'].includes(event.code)){event.preventDefault();event.stopPropagation();turn(event.code==='ArrowUp'||event.code==='ArrowRight'?1:-1);}});
-      FM1I18n.scan(box);$('sim-device').append(box);
+      $('sim-device').append(box);
     }
     const buttons=[['OCT −',0,60,258,90,34],['OCT ＋',1,170,258,90,34]];
     ['FX','SEL','ENV','LFO','EDIT','GLO'].forEach((n,i)=>buttons.push([n,2+i,582+i*63,174,54,48]));
     ['HOME','SAVE','ARP','SEQ','PLAY','REC'].forEach((n,i)=>buttons.push([n,8+i,582+i*63,236,54,48]));
     for(const [label,id,x,y,w,h]of buttons){
-      const button=document.createElement('button');if(id!==12)FM1I18n.text(button,label);button.className='panel-button';button.dataset.sim='';button.dataset.led=id;button.dataset.button=id;button.disabled=true;
+      const button=document.createElement('button');if(id!==12)setText(button,label);button.className='panel-button';button.dataset.sim='';button.dataset.led=id;button.dataset.button=id;button.disabled=true;
       Object.assign(button.style,{left:x/10+'%',top:y/6.24+'%',width:w/10+'%',height:h/6.24+'%'});
-      FM1I18n.attr(button,'title',label+'（Shift 点击或右击可锁定按住）');
+      setAttr(button,'title',label+' (Shift-click or right-click to hold)');
       if(id===12)button.innerHTML='PLAY<small>STOP</small>';hold(button,0,id);$('sim-device').append(button);
     }
     const whites=[0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26],edits=[1,3,5,8,10,13,15,17,20,22],names=['OP1','OP2','OP3','OP4','OP5','OP6','PITCH','GLOBAL','MONO','POLY'];
@@ -723,7 +725,7 @@
       const center=white>=0?white+.5:whites.filter(k=>k<key).length;
       button.style.left=(center*100/16)+'%';
       button.innerHTML='<i></i><span>'+(white>=0?String(white+1).padStart(2,'0'):names[edits.indexOf(key)]||'')+'</span>';
-      FM1I18n.attr(button,'aria-label',white>=0?'音符／步 '+(white+1):names[edits.indexOf(key)]||'升音键');hold(button,1,key);$('sim-keyboard').append(button);
+      setAttr(button,'aria-label',white>=0?'Note / Step '+(white+1):names[edits.indexOf(key)]||'Black key');hold(button,1,key);$('sim-keyboard').append(button);
     }
   }
 
@@ -749,23 +751,23 @@
   for(const button of document.querySelectorAll('[data-sim-page]'))button.onclick=()=>action(async()=>{
     release();await request('open',{page:Number(button.dataset.simPage)});
     $('sim-device').scrollIntoView({behavior:'smooth',block:'center'});
-    say('已打开'+FM1I18n.sourceText(button)+'；用面板旋钮调整，HOME 返回。');
+    say('Opened '+button.textContent+'; adjust with the panel knobs. HOME returns.');
   });
   $('sim-volume').oninput=()=>setVolume(Number($('sim-volume').value));
   $('sim-track').onchange=()=>action(()=>select(Number($('sim-track').value),6));
   $('sim-source').onchange=()=>action(async()=>{
     const track=Number($('sim-track').value),source=Number($('sim-source').value);
-    if(confirm(FM1I18n.t('切换音源将重置此轨的音色；鼓与旋律之间切换还会清空此轨步进。继续吗？')))await select(track,source);
+    if(confirm('Changing engines resets this track’s sound. Switching between drums and melody also clears its steps. Continue?'))await select(track,source);
     else $('sim-source').value=String(state[8+track*20]);
   });
-  $('sim-project-export').onclick=()=>action(async()=>{save(FM1Web.projectFile(await request('export')),'FM1-simulation.fm1');say('已导出仿真工作区项目。');});
+  $('sim-project-export').onclick=()=>action(async()=>{save(FM1Web.projectFile(await request('export')),'FM1-simulation.fm1');say('Browser workspace project exported.');});
   async function loadPreset(index){
     if(presetBusy||!Number.isInteger(index)||index<0||index>=16)return;
     presetBusy=true;availability();
     try{
       await request('preset',{index});
       $('sim-factory').value=String(index);
-      say('已载入 '+$('sim-factory').selectedOptions[0].textContent+'。');
+      say('Loaded '+$('sim-factory').selectedOptions[0].textContent+'。');
     }finally{presetBusy=false;availability();}
   }
   $('sim-factory-load').onclick=()=>action(()=>loadPreset(Number($('sim-factory').value)));
@@ -775,20 +777,20 @@
   $('sim-factory-export').onclick=()=>action(async()=>{
     const index=Number($('sim-factory').value),data=await request('factory',{index});
     save(FM1Web.projectFile(data),'FM1-'+String(index+1).padStart(2,'0')+'-'+String.fromCharCode(...data.slice(3836,3848)).trim()+'.fm1');
-    say('官方工程已导出，当前仿真工作区保持不变。');
+    say('Factory project exported. The browser workspace is unchanged.');
   });
-  $('sim-timbre-export').onclick=()=>action(async()=>{save(FM1Web.timbreFile(await request('export',{timbre:true})),'FM1-timbre.fm1t');say('已导出当前轨道的音源类型与全部音色参数。');});
-  $('sim-patch-export').onclick=()=>action(async()=>{save(FM1Web.voiceFile(await request('export',{patch:true})),'FM1-voice.syx');say('已导出当前轨道的 DX7 音色。');});
+  $('sim-timbre-export').onclick=()=>action(async()=>{save(FM1Web.timbreFile(await request('export',{timbre:true})),'FM1-timbre.fm1t');say('Current track engine and all sound parameters exported.');});
+  $('sim-patch-export').onclick=()=>action(async()=>{save(FM1Web.voiceFile(await request('export',{patch:true})),'FM1-voice.syx');say('Current track DX7 patch exported.');});
   for(let i=0;i<128;i++){const o=document.createElement('option');o.value=i;o.textContent=(i+1)+' · '+String.fromCharCode(65+(i>>5));$('sim-library-slot').append(o);}
   $('sim-library-save').onclick=()=>action(async()=>{
     const program=Number($('sim-library-slot').value),patch=selectedFile?.patch?voices[Number($('sim-voice').value)]:await request('export',{patch:true});
     const raw=await request('library-read',{bank:program>>5});raw.set(FM1Web.packVoice(patch),(program&31)*128);
-    await request('library-write',{bank:program>>5,data:raw});say('已保存到仿真独立音色库的音色 '+(program+1)+'。');
+    await request('library-write',{bank:program>>5,data:raw});say('Saved to simulator voice library position '+(program+1)+'。');
   });
   $('sim-library-bank').onclick=()=>action(async()=>{
     const bank=Number($('sim-library-slot').value)>>5,raw=selectedFile?.bank||FM1Web.voiceBank(voices);
-    if(!confirm(FM1I18n.t('用文件替换所选位置所在组的全部 32 个仿真音色？')))return;
-    await request('library-write',{bank,data:raw});say('整组音色已写入仿真库。');
+    if(!confirm('Replace all 32 simulator voices in this group with the file?'))return;
+    await request('library-write',{bank,data:raw});say('The group was saved to the simulator library.');
   });
   $('sim-library-export').onclick=()=>action(async()=>{
     const bank=Number($('sim-library-slot').value)>>5;save(FM1Web.bankFile(await request('library-read',{bank})),'FM1-bank-'+String.fromCharCode(65+bank)+'.syx');
@@ -796,37 +798,37 @@
   $('sim-file').onchange=async()=>{
     const revision=++fileRevision;selectedFile=undefined;voices=[];$('sim-voice').replaceChildren();$('sim-voice').hidden=true;availability();const file=$('sim-file').files[0];if(!file)return;
     try {
-    if(file.size>4280)throw Error('请选择 .fm1 项目、.fm1t 音色或 DX7 .syx 文件');const bytes=new Uint8Array(await file.arrayBuffer());
+    if(file.size>4280)throw Error('Choose a .fm1 project, .fm1t sound or DX7 .syx patch file');const bytes=new Uint8Array(await file.arrayBuffer());
     if(revision!==fileRevision)return;
     if(bytes[0]===240){voices=FM1Web.readVoices(bytes);voices.forEach((voice,i)=>{const option=document.createElement('option');option.value=i;option.textContent=(i+1)+' · '+String.fromCharCode(...voice.slice(145,155)).replace(/[^\x20-\x7e]/g,'?');$('sim-voice').append(option);});selectedFile={patch:true,bank:bytes.length===4104?bytes.slice(6,4102):undefined};}
     else if(bytes[3]===84) selectedFile={timbre:true,data:FM1Web.readTimbreFile(bytes)};
     else selectedFile={data:FM1Web.readProjectFile(bytes)};
-    $('sim-voice').hidden=!selectedFile.patch;availability();say(selectedFile.patch&&state[8+state[0]*20]!==0?'音色校验通过，请先选择 DX7 轨道再导入。':'文件校验通过，点击“导入到仿真”应用。');
+    $('sim-voice').hidden=!selectedFile.patch;availability();say(selectedFile.patch&&state[8+state[0]*20]!==0?'Patch verified. Choose a DX7 track before importing.':'File verified. Click “Import into browser” to apply it.');
     }catch(error){if(revision===fileRevision)say(error.message);}
   };
   $('sim-file-apply').onclick=()=>action(async()=>{
-    if(!selectedFile)return;if(!confirm(FM1I18n.t('将替换仿真工作区'+(selectedFile.patch?'当前 DX7 音色':selectedFile.timbre?'当前轨道音色':'项目')+'，继续吗？')))return;
+    if(!selectedFile)return;if(!confirm('Replace the browser workspace '+(selectedFile.patch?'current DX7 patch':selectedFile.timbre?'current track sound':'project')+' and continue?'))return;
     const data=selectedFile.patch?voices[Number($('sim-voice').value)]:selectedFile.data;
-    await request('import',{patch:!!selectedFile.patch,timbre:!!selectedFile.timbre,data});say('已导入仿真工作区；按面板 SAVE 保存到本地仿真槽。');
+    await request('import',{patch:!!selectedFile.patch,timbre:!!selectedFile.timbre,data});say('Imported into the browser workspace. Press panel SAVE to store it in a browser slot.');
   });
   $('sim-read-device').onclick=()=>action(async()=>{
-    if(!ready)throw Error('请先启动仿真');
+    if(!ready)throw Error('Start the simulator first');
     const data=await globalThis.FM1Workbench.read();
-    await request('import',{data});rememberDeviceSnapshot(data,'read');say('设备项目已载入仿真工作区。');
+    await request('import',{data});rememberDeviceSnapshot(data,'read');say('Device project loaded into the browser workspace.');
   });
-  $('sim-clear').onclick=()=>action(async()=>{if(confirm(FM1I18n.t('清空此浏览器的 16 个仿真项目槽并恢复默认音源？采样库和试听音量保留，设备上的内容不受影响。'))){await request('clear');say('本地项目存档已清空，采样库和试听音量已保留。');}});
+  $('sim-clear').onclick=()=>action(async()=>{if(confirm('Clear all 16 project slots in this browser and restore default engines? Samples and monitor volume are preserved. Device contents will not change.')){await request('clear');say('Browser project saves cleared. Samples and monitor volume are preserved.');}});
   $('sim-midi').onclick=()=>action(async()=>{
     if(midiConnecting)return;
-    if(!ready)throw Error('请先启动仿真');if(!navigator.requestMIDIAccess)throw Error('此浏览器不支持 MIDI 输入，请使用电脑 Chrome 或 Edge');
+    if(!ready)throw Error('Start the simulator first');if(!navigator.requestMIDIAccess)throw Error('This browser does not support MIDI input. Use desktop Chrome or Edge');
     midiConnecting=true;availability();
     try{
     const audioReady=muted?Promise.resolve():start(true);
     const access=await deadline(navigator.requestMIDIAccess({sysex:false}),30000,
-      'MIDI 访问尚未就绪。请检查网站 MIDI 权限；若已允许且没有弹窗，请重启浏览器后重试。');await audioReady;
+      'MIDI access is not ready. Check site MIDI permissions; if allowed and no prompt appeared, restart the browser and try again.');await audioReady;
     if(midiAccess)midiAccess.onstatechange=null;midiAccess=access;
     const refresh=()=>{
-      if(midiInput&&(midiInput.state!=='connected'||access.inputs.get(midiInput.id)!==midiInput)){midiInput.onmidimessage=null;midiInput=undefined;release();send('panic');say('MIDI 输入已断开，仿真音符已释放。');}
-      $('sim-midi-port').replaceChildren();const empty=document.createElement('option');empty.value='';FM1I18n.text(empty,'选择 MIDI 输入');$('sim-midi-port').append(empty);
+      if(midiInput&&(midiInput.state!=='connected'||access.inputs.get(midiInput.id)!==midiInput)){midiInput.onmidimessage=null;midiInput=undefined;release();send('panic');say('MIDI input disconnected; simulator notes released.');}
+      $('sim-midi-port').replaceChildren();const empty=document.createElement('option');empty.value='';setText(empty,'Choose MIDI input');$('sim-midi-port').append(empty);
       for(const port of access.inputs.values()){if(port.state!=='connected')continue;const option=document.createElement('option');option.value=port.id;option.textContent=port.name;$('sim-midi-port').append(option);}
       $('sim-midi-port').value=midiInput?.id||'';
     };
@@ -844,7 +846,7 @@
         if(playing&&!muted&&(!audioOn||context?.state!=='running'))start(true);
       };
     };
-    say($('sim-midi-port').options.length>1?'选择一个输入端口；MIDI 通道沿用设备的轨道映射。':'未发现 MIDI 输入设备。');
+    say($('sim-midi-port').options.length>1?'Choose an input port. MIDI channels follow the device’s track mapping.':'No MIDI input devices found.');
     }finally{midiConnecting=false;availability();}
   });
   const keyCodes=['KeyZ','KeyS','KeyX','KeyD','KeyC','KeyF','KeyV','KeyB','KeyH','KeyN','KeyJ','KeyM','Comma','KeyL','Period','Semicolon','Slash','Quote','KeyQ','Digit2','KeyW','Digit3','KeyE','KeyR','Digit5','KeyT','Digit6'];

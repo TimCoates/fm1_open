@@ -29,8 +29,8 @@
     try {
       return await abortable(Promise.race([operation,new Promise((_,reject)=>{
         timer=setTimeout(()=>{expired=true;reject(Object.assign(new Error(method==='open'?
-          '打开 MIDI 端口超时；请关闭其他 MIDI 软件或网页后重试。':
-          '关闭 MIDI 端口超时；请重新插拔 USB 后连接。'),{code:'PORT_TIMEOUT'}));},method==='open'?5000:3000);
+          'Opening the MIDI port timed out. Close other MIDI apps or tabs and retry.':
+          'Closing the MIDI port timed out. Reconnect USB, then connect again.'),{code:'PORT_TIMEOUT'}));},method==='open'?5000:3000);
       })]),signal);
     } catch(error){expired=true;throw error;}
     finally {clearTimeout(timer);}
@@ -58,46 +58,46 @@
   const openIdentity = value => /^(FM1_OFFICIAL_OPEN|FM1_COMMUNITY_\d+|FM-1_8\d{6})$/.test(value);
   async function sha256(bytes) { return hex(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))); }
   function inspectPackage(bytes, stock=false) {
-    check(bytes instanceof Uint8Array && bytes.length>=1024 && bytes.length<=2097152, '固件包长度无效');
+    check(bytes instanceof Uint8Array && bytes.length>=1024 && bytes.length<=2097152, 'Invalid firmware package length');
     const image=new Uint8Array(bytes.length-20); let product='', ended=false;
     for(let i=0;i<20;i++) {
       image.set(bytes.subarray(i*48,i*48+47),i*47);
       const marker=bytes[i*48+47];
       if(marker===125) ended=true;
-      else { const c=(marker-i-1)&255; check(!ended && c>=32 && c<=126,'固件身份无效'); product+=String.fromCharCode(c); }
+      else { const c=(marker-i-1)&255; check(!ended && c>=32 && c<=126,'Invalid firmware identity'); product+=String.fromCharCode(c); }
     }
     image.set(bytes.subarray(960),940);
     const head=decodeHeader(image.subarray(0,64)), count=le(head,8,2);
-    check(le(head,0,2)===crc16(head.subarray(2)) && le(head,4,4)===image.length,'固件包头校验失败');
-    check(ascii(head.subarray(16,32))==='AC791N' && count>0 && count<=12,'芯片型号或包目录无效');
+    check(le(head,0,2)===crc16(head.subarray(2)) && le(head,4,4)===image.length,'Firmware header verification failed');
+    check(ascii(head.subarray(16,32))==='AC791N' && count>0 && count<=12,'Invalid chip type or package directory');
     const table=image.subarray(64,64+count*80);
-    check(crc16(table)===le(head,2,2),'固件目录校验失败');
+    check(crc16(table)===le(head,2,2),'Firmware directory verification failed');
     const entries=[];
     for(let i=0;i<count;i++) {
       const e=decodeHeader(table.subarray(i*80,i*80+80));
       const type=le(e,0,2), offset=le(e,8,4), size=le(e,12,4), name=ascii(e.subarray(64));
       const stored=le(e,16,4), encrypted=le(e,24,4);
-      check(offset>=64+count*80 && offset<=image.length && size<=image.length-offset,'固件条目越界');
-      check(stored>=size && stored<=image.length-offset && (!encrypted || encrypted===stored),'固件存储长度无效');
-      check(!entries.some(p => stored && p.stored && offset<p.offset+p.stored && p.offset<offset+stored),'固件条目重叠');
+      check(offset>=64+count*80 && offset<=image.length && size<=image.length-offset,'Firmware entry is out of bounds');
+      check(stored>=size && stored<=image.length-offset && (!encrypted || encrypted===stored),'Invalid stored firmware length');
+      check(!entries.some(p => stored && p.stored && offset<p.offset+p.stored && p.offset<offset+stored),'Firmware entries overlap');
       const data=image.subarray(offset,offset+size);
       // Vendor auxiliary metadata has a plaintext CRC but encrypted storage.
       // The outer SHA-256 covers it byte-for-byte; flash/loader must be plain.
-      check(encrypted || crc16(data)===le(e,4,2),'固件内容校验失败：'+name);
-      check(!encrypted || (type!==0 && type!==100),'固件主镜像或升级程序格式不兼容');
+      check(encrypted || crc16(data)===le(e,4,2),'Firmware content verification failed: '+name);
+      check(!encrypted || (type!==0 && type!==100),'Incompatible main firmware or updater format');
       entries.push({type,offset,size,stored,encrypted,crc:le(e,4,2),name,data});
     }
     const flash=entries.filter(e=>e.type===0), loader=entries.filter(e=>e.type===100);
-    check(flash.length===1 && flash[0].size>=16384 && flash[0].size<=1044480 && flash[0].size%4096===0,'Flash 镜像无效');
-    check(loader.length===1 && loader[0].size>0 && loader[0].size<32768,'升级程序缺失或无效');
+    check(flash.length===1 && flash[0].size>=16384 && flash[0].size<=1044480 && flash[0].size%4096===0,'Invalid flash image');
+    check(loader.length===1 && loader[0].size>0 && loader[0].size<32768,'Updater is missing or invalid');
     let factory;
     if(stock) {
       const banks=entries.filter(e=>e.type===50&&e.name==='USR');
-      check(banks.length===1&&banks[0].size===73226&&banks[0].encrypted===73248,'原厂音色数据无效');
+      check(banks.length===1&&banks[0].size===73226&&banks[0].encrypted===73248,'Invalid original factory voice data');
       const entry=banks[0], decoded=new Uint8Array(entry.stored);
       for(let i=0;i<decoded.length;i+=32)
         decoded.set(decodeHeader(image.subarray(entry.offset+i,entry.offset+i+32),0x980f^((entry.offset+i)>>>2)),i);
-      check(crc16(decoded.subarray(0,entry.size))===entry.crc,'原厂音色数据无效');
+      check(crc16(decoded.subarray(0,entry.size))===entry.crc,'Invalid original factory voice data');
       factory=decoded.slice(0,16384);
     }
     return {product,image,loader:loader[0].data,...(factory?{factory}: {})};
@@ -136,12 +136,12 @@
   }
   async function prepare(meta) {
     const stock=meta.kind==='stock';
-    check(meta.schema===1 && (stock?meta.product==='FM-1_015':openIdentity(meta.product)) && /^[0-9a-f]{64}$/.test(meta.build_id), '网页固件信息无效');
-    if(stock)check(meta.sha256==='db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a'&&meta.build_id===meta.sha256,'原厂固件校验失败');
-    check(meta.family===7 && meta.bytes>=1024 && meta.bytes<=2097152,'固件配置无效');
-    const bytes=await assetBytes(meta,2097152,'网页内的固件 SHA-256 校验失败');
+    check(meta.schema===1 && (stock?meta.product==='FM-1_015':openIdentity(meta.product)) && /^[0-9a-f]{64}$/.test(meta.build_id), 'Invalid firmware page metadata');
+    if(stock)check(meta.sha256==='db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a'&&meta.build_id===meta.sha256,'Original firmware verification failed');
+    check(meta.family===7 && meta.bytes>=1024 && meta.bytes<=2097152,'Invalid firmware configuration');
+    const bytes=await assetBytes(meta,2097152,'Firmware SHA-256 verification failed');
     const pkg=inspectPackage(bytes,stock);
-    check(pkg.product===meta.product && await sha256(pkg.loader)===meta.loader_sha256,'固件与升级程序不匹配');
+    check(pkg.product===meta.product && await sha256(pkg.loader)===meta.loader_sha256,'Firmware and updater do not match');
     // The vendor loader reports a fixed identity even when launched by Open.
     // Identify the installed Open application by its full hash.
     if(stock)await factoryCheck(pkg.factory);
@@ -149,7 +149,7 @@
     return {...meta,...pkg,loaderIdentity:vendorLoader?'ota-FM-1_015':stock?'ota-'+meta.product:'ota-FM1C_'+meta.build_id.slice(0,16)};
   }
   async function factoryCheck(data) {
-    check(data instanceof Uint8Array&&data.length===16384&&await sha256(data)==='ecad0b8620f9d784d46c8da1e3c5de02c40214649ed8dec218026431046aad25','原厂音色数据无效');
+    check(data instanceof Uint8Array&&data.length===16384&&await sha256(data)==='ecad0b8620f9d784d46c8da1e3c5de02c40214649ed8dec218026431046aad25','Invalid original factory voice data');
   }
   function pack7(bytes) {
     const out=[]; let bits=0, value=0;
@@ -157,7 +157,7 @@
     if(bits) out.push(value&127); return out;
   }
   function frame(command,payload=[]) {
-    check(payload.length<=520,'协议数据过长');
+    check(payload.length<=520,'Protocol data is too long');
     let sum=0; for(const b of payload) sum=(sum+b)&255;
     return Uint8Array.from([240,...pack7([0,89,command,payload.length&255,payload.length>>8,0,...payload,(~sum)&255]),247]);
   }
@@ -179,14 +179,14 @@
       this.input=input; this.output=output; this.queue=[]; this.waiter=null; this.closed=false; this.error=null;
       this.receive=ev=>{
         const p=decoder(ev.data); if(!p || this.closed) return;
-        if(this.queue.length>=32) this.error=new Error('设备响应过多，已停止升级');
+        if(this.queue.length>=32) this.error=new Error('Too many device responses; update stopped');
         else this.queue.push(p);
         if(this.waiter) this.waiter();
       };
       input.addEventListener('midimessage',this.receive);
     }
     get lost() { return this.closed || this.input.state==='disconnected' || this.output.state==='disconnected'; }
-    send(bytes) { this.signal?.throwIfAborted();check(!this.lost,'USB 连接已断开'); this.output.send(bytes); }
+    send(bytes) { this.signal?.throwIfAborted();check(!this.lost,'USB disconnected'); this.output.send(bytes); }
     async read(ms) {
       this.signal?.throwIfAborted();
       if(this.error) throw this.error;
@@ -211,14 +211,14 @@
       while(Date.now()<until) {
         const response=await this.read(Math.min(250,until-Date.now()));
         if(response && response.command===command) return response.data;
-        check(!this.lost,'USB 连接已断开');
+        check(!this.lost,'USB disconnected');
       }
-      const error=new Error('设备未响应；当前固件可能尚未支持网页更新');error.code='TIMEOUT';throw error;
+      const error=new Error('Device did not respond. Its firmware may not support browser updates yet');error.code='TIMEOUT';throw error;
     }
   }
   function capability(data) {
-    check(data.length===47 && ascii(data.subarray(0,4))==='FMC1' && data[4]===1 && data[5]<=7 && le(data,8,2)===512 && le(data,10,4)===1048576,'设备升级协议不匹配');
-    check(data[7]===1,'设备使用未知的升级程序');
+    check(data.length===47 && ascii(data.subarray(0,4))==='FMC1' && data[4]===1 && data[5]<=7 && le(data,8,2)===512 && le(data,10,4)===1048576,'Device update protocol does not match');
+    check(data[7]===1,'The device uses an unknown updater');
     return {family:data[5],state:data[6],build:hex(data.subarray(14,46)),error:data[46]};
   }
   function pairs(access,loader=false,force=false) {
@@ -252,7 +252,7 @@
           try {reply=await link.query(17,[],750);break;}
           catch(error){if(error.code!=='TIMEOUT'||attempt||link.lost)throw error;}
         }
-        check(reply.length===27 && /^[\x20-\x7e]{1,27}$/.test(ascii(reply)),'设备身份响应无效');
+        check(reply.length===27 && /^[\x20-\x7e]{1,27}$/.test(ascii(reply)),'Invalid device identity response');
         return {link,identity:ascii(reply)};
       }
       catch(e) { await link.close(); throw e; }
@@ -262,7 +262,7 @@
       const ports=pairs(this.access,true,force),found=[];let lastError;
       this.diagnostics={inputs:[...this.access.inputs.values()].filter(p=>p.state==='connected').map(p=>p.name||'?'),
         outputs:[...this.access.outputs.values()].filter(p=>p.state==='connected').map(p=>p.name||'?'),attempts:[]};
-      if(ports.length>16)throw Object.assign(Error('MIDI 端口过多，请断开不相关设备后重试'),{code:'AMBIGUOUS'});
+      if(ports.length>16)throw Object.assign(Error('Too many MIDI ports. Disconnect unrelated devices and try again.'),{code:'AMBIGUOUS'});
       for(const pair of ports){
         try {signal?.throwIfAborted();found.push(await this.open(pair,signal));}
         catch(error){
@@ -270,20 +270,20 @@
           lastError=error;this.diagnostics.attempts.push({input:pair.input.name||'?',output:pair.output.name||'?',error:error.message});
         }
       }
-      if(found.length>1){await Promise.allSettled(found.map(device=>device.link.close()));throw Object.assign(Error('检测到多台可能的升级设备，无法确认目标'),{code:'AMBIGUOUS'});}
+      if(found.length>1){await Promise.allSettled(found.map(device=>device.link.close()));throw Object.assign(Error('Multiple possible update devices found; the target is ambiguous'),{code:'AMBIGUOUS'});}
       if(found.length)return found[0];
       if(lastError&&lastError.code!=='TIMEOUT')throw lastError;
       return null;
     }
     async connect({force=false,signal}={}) {
-      check(!this.busy,'正在更新'); await this.disconnect();
+      check(!this.busy,'Updating'); await this.disconnect();
       this.force=force;this.mode=null;
       const device=await this.discover(force,signal);
       if(!device){
         const d=this.diagnostics;
-        if(!d?.inputs.length||!d.outputs.length)fail('浏览器未发现完整的 MIDI 输入和输出。请连接开机的 FM1 USB-MIDI 接口，再重新连接。');
-        if(!d.attempts.length)fail('已发现 MIDI 端口，但无法匹配 FM1 输入和输出。请查看连接详情，只保留目标 FM1 后重试。');
-        fail('已找到 MIDI 端口，但设备未回复型号。请关闭其他 MIDI 软件和更新网页，重新开机并插拔 USB 后重试；强制烧录也需要设备先响应。');
+        if(!d?.inputs.length||!d.outputs.length)fail('The browser could not find both a MIDI input and output. Connect a powered-on FM1 through its USB-MIDI port, then reconnect.');
+        if(!d.attempts.length)fail('MIDI ports were found, but the FM1 input and output could not be paired. Check Connection details, leave only the target FM1 connected and retry.');
+        fail('MIDI ports were found, but the device did not reply with its identity. Close other MIDI apps and updater tabs, power-cycle the device and reconnect USB, then retry. Force flash also requires a responding device.');
       }
       this.link=device.link; this.identity=device.identity;
       try {
@@ -312,7 +312,7 @@
         if(!force && cap.family!==this.pkg.family) {
           this.mode='migration';return {identity:this.identity,migration:true};
         }
-        check(cap.state===0,'设备正在处理另一次升级');
+        check(cap.state===0,'The device is processing another update');
         this.mode='tagged';this.family=cap.family;
         return {resume:false,identity:this.identity,current:cap.build,same:cap.build===this.pkg.build_id};
       } catch(e) { await this.disconnect(); throw e; }
@@ -334,21 +334,21 @@
         }
         await sleep(this.timing.settle);
       }
-      fail('等待设备重连超时；请保留这个更新网页，重新连接同一台设备后重试');
+      fail('Timed out waiting for reconnection. Keep this update page, reconnect the same device and retry');
     }
     async serve(finish,idle,phase) {
       const image=this.pkg.image, covered=new Uint8Array(Math.ceil(image.length/8));
       const started=Date.now(); let last=started,total=0;
       for(;;) {
-        check(Date.now()-started<Math.max(idle*3,120000),'升级超过最长等待时间，尚未完成');
-        check(Date.now()-last<idle,'设备停止请求数据，升级未完成');
+        check(Date.now()-started<Math.max(idle*3,120000),'Update exceeded the maximum wait time and is incomplete');
+        check(Date.now()-last<idle,'The device stopped requesting data; update incomplete');
         const packet=await this.link.read(250);
-        if(!packet) { check(!this.link.lost,'USB 意外断开；重新连接同一设备后用此网页重试'); check(Date.now()-last<idle,'设备停止请求数据，升级未完成'); continue; }
+        if(!packet) { check(!this.link.lost,'USB disconnected unexpectedly. Reconnect the same device and retry with this page'); check(Date.now()-last<idle,'The device stopped requesting data; update incomplete'); continue; }
         if(packet.command!==48 || packet.data.length!==8) continue;
         const p=packet.data, address=le(p,1,4), bytes=le(p,5,3);
-        check(bytes>0 && bytes<=512,'设备请求长度无效');
+        check(bytes>0 && bytes<=512,'Invalid device request length');
         if(address===0xe0000000 || address===0xf0000000) {
-          check(address===finish && bytes===8,'设备的升级阶段不匹配');
+          check(address===finish && bytes===8,'Device update stage does not match');
           this.link.send(frame(48,[p[0],...p.subarray(1,8),115,117,99,99,101,115,115,0]));
           // Web MIDI send queues bytes; leave the port open for the completion
           // response and bounded duplicate finish requests before disconnecting.
@@ -360,7 +360,7 @@
           }
           return;
         }
-        check(address<=image.length && bytes<=image.length-address,'设备读取超出固件包范围');
+        check(address<=image.length && bytes<=image.length-address,'Device read exceeds the firmware package');
         // The loader requests the next block only when ready. No fixed delay
         // is needed in addition to that request/response flow control.
         last=Date.now(); if(this.timing.pace>0) await sleep(this.timing.pace);
@@ -375,74 +375,74 @@
     }
     async checkFactory() { await factoryCheck(this.pkg.factory); }
     async restoreFactory() {
-      check(this.pkg.kind==='stock'&&this.identity==='FM-1_015'&&this.link&&!this.link.lost,'恢复音色需要原厂 V15');
+      check(this.pkg.kind==='stock'&&this.identity==='FM-1_015'&&this.link&&!this.link.lost,'Factory voice restoration requires original V15');
       // Use only the four voice banks from the hash-pinned vendor package.
       // Stock reads expose the current edit buffer, not this bank address space.
       await factoryCheck(this.pkg.factory);
-      check(ascii(await this.link.query(17))==='FM-1_015','恢复音色需要原厂 V15');
+      check(ascii(await this.link.query(17))==='FM-1_015','Factory voice restoration requires original V15');
       const acknowledge=async(command,payload)=>{
         this.link.queue.length=0;this.link.send(frame(command,payload));
         const end=Date.now()+this.timing.idle;
         while(Date.now()<end){
           const reply=await this.link.read(Math.min(250,end-Date.now()));
-          check(!this.link.lost,'USB 连接已断开');
-          if(reply?.command===0){check(reply.data.length===1&&reply.data[0]===0,'设备拒绝恢复原厂音色');return;}
+          check(!this.link.lost,'USB disconnected');
+          if(reply?.command===0){check(reply.data.length===1&&reply.data[0]===0,'The device rejected factory voice restoration');return;}
         }
-        fail('原厂音色恢复未完成；请重新连接原厂 V15 后重试');
+        fail('Factory voice restoration is incomplete. Reconnect original V15 and retry.');
       };
-      this.status('正在恢复四个原厂音色库',0);
+      this.status('Restoring four factory voice banks',0);
       for(let bank=0;bank<16384;bank+=4096){
         await acknowledge(33,[5,0,bank>>>8,0,0]);
         for(let offset=bank;offset<bank+4096;offset+=512){
           await acknowledge(34,[5,offset&255,offset>>>8,0,0,0,2,0,...this.pkg.factory.subarray(offset,offset+512)]);
-          this.status('正在恢复四个原厂音色库',Math.floor((offset+512)/16384*99));
+          this.status('Restoring four factory voice banks',Math.floor((offset+512)/16384*99));
         }
       }
-      check(ascii(await this.link.query(17))==='FM-1_015','恢复音色需要原厂 V15');
+      check(ascii(await this.link.query(17))==='FM-1_015','Factory voice restoration requires original V15');
     }
     async install({force=false}={}) {
-      check(this.link && !this.busy,'请先连接设备'); this.busy=true;
+      check(this.link && !this.busy,'Connect the device first'); this.busy=true;
       let failure;
       try {
-        check(!this.force || force,'强制烧录尚未确认');
-        check(this.mode,'请重新连接设备');
-        check(this.mode!=='migration','设备已识别；请开启强制烧录并重新连接');
+        check(!this.force || force,'Force flashing has not been confirmed');
+        check(this.mode,'Reconnect the device');
+        check(this.mode!=='migration','Device recognized. Enable force flash and reconnect before migrating.');
         const original=this.identity;
         const reply=await this.link.query(17);
-        check(reply.length===27 && ascii(reply)===original,'设备身份已改变，请重新连接');
+        check(reply.length===27 && ascii(reply)===original,'Device identity changed; reconnect the device');
         if(this.pkg.kind==='stock')await this.checkFactory();
         if(this.pkg.kind==='stock'&&original==='FM-1_015'){
-          await this.restoreFactory();this.status('更新完成',100);return;
+          await this.restoreFactory();this.status('Update complete',100);return;
         }
         if(this.mode!=='loader') {
           // Recheck immediately before arming; a stale Connect result is insufficient.
           if(this.mode==='tagged') {
           const cap=capability(await this.link.query(49));
-          check(cap.family===this.family && cap.state===0,'设备状态已改变，请重新连接');
-          check(cap.build!==this.pkg.build_id,'设备已经是这个版本');
+          check(cap.family===this.family && cap.state===0,'Device state changed. Please reconnect');
+          check(cap.build!==this.pkg.build_id,'The device already has this version');
           const n=this.pkg.image.length, tag=this.pkg.build_id.match(/../g).map(s=>parseInt(s,16));
           const ack=await this.link.query(50,[1,cap.family,n&255,(n>>>8)&255,(n>>>16)&255,(n>>>24)&255,...tag]);
-          check(ack.length===1 && ack[0]===0,'设备拒绝此固件包');
+          check(ack.length===1 && ack[0]===0,'The device rejected this firmware package');
           }
-          this.status('准备升级程序',0); this.link.send([240,34,36,53,127,247]);
-          await this.serve(0xe0000000,this.timing.idle,'准备升级程序');
-          await this.disconnect(); this.status('等待升级设备重新连接',0);
+          this.status('Preparing the updater',0); this.link.send([240,34,36,53,127,247]);
+          await this.serve(0xe0000000,this.timing.idle,'Preparing the updater');
+          await this.disconnect(); this.status('Waiting for the update device to reconnect',0);
           await this.waitFor(this.pkg.loaderIdentity,this.mode==='legacy'||this.pkg.kind==='stock');
         }
-        this.status('写入固件',0); this.link.send([240,34,36,53,127,247]);
-        await this.serve(0xf0000000,this.timing.writeIdle,'写入固件');
-        await this.disconnect(); this.status('重启并核对新版本',99);
+        this.status('Writing firmware',0); this.link.send([240,34,36,53,127,247]);
+        await this.serve(0xf0000000,this.timing.writeIdle,'Writing firmware');
+        await this.disconnect(); this.status('Restarting and verifying the new version',99);
         await this.waitFor(this.pkg.product);
         if(this.pkg.kind==='stock') {
           // Stock firmware has no build-hash capability. Verify its identity
           // again after reconnect; do not claim a hash read-back it cannot do.
-          check(ascii(await this.link.query(17))===this.pkg.product,'设备已重启，但固件版本校验不一致');
+          check(ascii(await this.link.query(17))===this.pkg.product,'Device restarted, but firmware version verification failed');
           await this.restoreFactory();
         } else {
           const after=capability(await this.link.query(49));
-          check(after.family===this.pkg.family && after.build===this.pkg.build_id && after.state===0,'设备已重启，但固件版本校验不一致');
+          check(after.family===this.pkg.family && after.build===this.pkg.build_id && after.state===0,'Device restarted, but firmware version verification failed');
         }
-        this.status('更新完成',100);
+        this.status('Update complete',100);
       } catch(error) {failure=error;throw error;}
       finally {
         this.busy=false;
@@ -459,7 +459,7 @@
     return (~crc)>>>0;
   }
   function demoFrame(command,token,payload=[]) {
-    check(Number.isInteger(command)&&command>=0&&command<128&&Number.isInteger(token)&&token>=0&&token<16384&&payload.length<=132,'文件协议参数无效');
+    check(Number.isInteger(command)&&command>=0&&command<128&&Number.isInteger(token)&&token>=0&&token<16384&&payload.length<=132,'Invalid file protocol parameters');
     const data=[240,125,70,77,2,command,token&127,token>>7,...pack7(payload)];
     data.push((-data.slice(1).reduce((a,b)=>a+b,0))&127,247);
     return Uint8Array.from(data);
@@ -473,22 +473,22 @@
     return {command:bytes[5],token:bytes[6]|bytes[7]<<7,data:Uint8Array.from(out)};
   }
   function validateVoice(patch,clamp=false) {
-    check(patch.length===156,'DX7 音色长度无效');
+    check(patch.length===156,'Invalid DX7 patch length');
     const op=[99,99,99,99,99,99,99,99,99,99,99,3,3,7,3,7,99,1,31,99,14];
     const global=[99,99,99,99,99,99,99,99,31,7,1,99,99,99,99,1,5,7,48];
     for(let i=0;i<156;i++){
       const limit=i<126?op[i%21]:i<145?global[i-126]:i===155?63:127;
       if(clamp)patch[i]=Math.min(patch[i],limit);
-      else check(patch[i]<=limit,'DX7 参数越界：'+i);
+      else check(patch[i]<=limit,'DX7 parameter out of range: '+i);
     }
     return patch;
   }
   function readVoices(bytes) {
-    check(bytes instanceof Uint8Array&&(bytes.length===163||bytes.length===4104),'请选择 DX7 单音色或 32 音色 .syx 文件');
-    check(bytes[0]===240&&bytes[1]===67&&bytes[2]<16&&bytes.at(-1)===247&&!bytes.slice(1,-1).some(b=>b>127),'DX7 SysEx 消息无效');
+    check(bytes instanceof Uint8Array&&(bytes.length===163||bytes.length===4104),'Choose a single-patch or 32-patch DX7 .syx file');
+    check(bytes[0]===240&&bytes[1]===67&&bytes[2]<16&&bytes.at(-1)===247&&!bytes.slice(1,-1).some(b=>b>127),'Invalid DX7 SysEx message');
     const bank=bytes.length===4104, size=bank?4096:155;
-    check(bytes[3]===(bank?9:0)&&((bytes[4]<<7)|bytes[5])===size,'DX7 数据类型或长度不匹配');
-    check(bytes.slice(6,-1).reduce((a,b)=>a+b,0)%128===0,'DX7 音色校验失败');
+    check(bytes[3]===(bank?9:0)&&((bytes[4]<<7)|bytes[5])===size,'DX7 data type or length mismatch');
+    check(bytes.slice(6,-1).reduce((a,b)=>a+b,0)%128===0,'DX7 patch verification failed');
     const voices=[];
     for(let v=0;v<(bank?32:1);v++) {
       const p=new Uint8Array(156);p[155]=63;
@@ -527,28 +527,28 @@
     b.set(patch.subarray(144,155),117);return b;
   }
   function bankFile(raw,channel=0){
-    check(raw instanceof Uint8Array&&raw.length===4096&&Number.isInteger(channel)&&channel>=0&&channel<16,'DX7 音色库长度或通道无效');
+    check(raw instanceof Uint8Array&&raw.length===4096&&Number.isInteger(channel)&&channel>=0&&channel<16,'Invalid DX7 bank length or channel');
     const file=Uint8Array.from([240,67,channel,9,32,0,...raw,(-raw.reduce((a,b)=>a+b,0))&127,247]);
     readVoices(file);return file;
   }
   function voiceBank(voices){
-    check(voices.length===32,'请选择包含 32 个音色的 DX7 音色库');
+    check(voices.length===32,'Select a DX7 bank containing 32 voices');
     const raw=new Uint8Array(4096);voices.forEach((p,i)=>raw.set(packVoice(p),i*128));return raw;
   }
   function voiceFile(patch,channel=0) {
-    validateVoice(patch);check(Number.isInteger(channel)&&channel>=0&&channel<16,'MIDI 通道无效');
+    validateVoice(patch);check(Number.isInteger(channel)&&channel>=0&&channel<16,'Invalid MIDI channel');
     const voice=patch.slice(0,155),sum=voice.reduce((a,b)=>a+b,0);
     return Uint8Array.from([240,67,channel,0,1,27,...voice,(-sum)&127,247]);
   }
   function projectVersion(payload) {
-    check(payload instanceof Uint8Array&&[4048,4064,4264].includes(payload.length),'项目长度无效');
+    check(payload instanceof Uint8Array&&[4048,4064,4264].includes(payload.length),'Invalid project length');
     const version=payload.length===4048?3:4;
     if(payload.length===4264){
       const block=payload.subarray(4064),view=new DataView(block.buffer,block.byteOffset,block.byteLength);
       check(view.getUint32(0,true)===0x54314d46&&view.getUint32(196,true)===crc32(block.subarray(0,196))&&
-        !block.subarray(4,196).includes(128),'项目调音数据无效');
+        !block.subarray(4,196).includes(128),'Invalid project tuning data');
     }
-    check(payload[3852]===version,'项目备份格式无效');return version;
+    check(payload[3852]===version,'Invalid project backup format');return version;
   }
   function upgradeProject(payload) {
     if(projectVersion(payload)===4)return payload;
@@ -570,30 +570,30 @@
     return data;
   }
   function readProjectFile(file) {
-    check(file instanceof Uint8Array&&[4064,4080,4280].includes(file.length),'项目备份文件长度无效');
-    check(ascii(file.slice(0,4))==='FM1P'&&[3,4].includes(file[4])&&file[5]===0&&file[6]===0&&file[7]===0,'项目备份格式无效');
+    check(file instanceof Uint8Array&&[4064,4080,4280].includes(file.length),'Invalid project backup length');
+    check(ascii(file.slice(0,4))==='FM1P'&&[3,4].includes(file[4])&&file[5]===0&&file[6]===0&&file[7]===0,'Invalid project backup format');
     const payload=file.slice(16),view=new DataView(file.buffer,file.byteOffset,file.byteLength);
-    check(file[4]===projectVersion(payload)&&view.getUint32(8,true)===payload.length&&view.getUint32(12,true)===crc32(payload),'项目备份校验失败');
+    check(file[4]===projectVersion(payload)&&view.getUint32(8,true)===payload.length&&view.getUint32(12,true)===crc32(payload),'Project backup verification failed');
     return payload;
   }
   function timbreFile(payload) {
-    check(payload instanceof Uint8Array&&payload.length===223,'音色长度无效');
+    check(payload instanceof Uint8Array&&payload.length===223,'Invalid sound length');
     const file=new Uint8Array(239),view=new DataView(file.buffer);file.set([70,77,49,84,1,0,0,0]);
     view.setUint32(8,payload.length,true);view.setUint32(12,crc32(payload),true);file.set(payload,16);return file;
   }
   function readTimbreFile(file) {
-    check(file instanceof Uint8Array&&file.length===239,'音色文件长度无效');
-    check(ascii(file.slice(0,4))==='FM1T'&&file[4]===1&&file[5]===0&&file[6]===0&&file[7]===0,'音色格式无效');
+    check(file instanceof Uint8Array&&file.length===239,'Invalid sound file length');
+    check(ascii(file.slice(0,4))==='FM1T'&&file[4]===1&&file[5]===0&&file[6]===0&&file[7]===0,'Invalid sound format');
     const p=file.slice(16),v=new DataView(file.buffer,file.byteOffset,file.byteLength);
-    check(v.getUint32(8,true)===223&&v.getUint32(12,true)===crc32(p),'音色校验失败');return p;
+    check(v.getUint32(8,true)===223&&v.getUint32(12,true)===crc32(p),'Sound verification failed');return p;
   }
   class Library {
     constructor(access) {this.access=access;this.link=null;this.token=crypto.getRandomValues(new Uint16Array(1))[0]&16383;this.pending=false;}
     async connect({signal}={}) {
       await this.disconnect();signal?.throwIfAborted();const found=pairs(this.access);
-      check(found.length===1,found.length?'请只连接一台 FM1':'未找到支持项目库的 FM1 USB MIDI');
+      check(found.length===1,found.length?'Connect only one FM1':'No FM1 USB MIDI device with project-library support was found');
       const {input,output}=found[0];
-      try {await portOperation(input,'open',signal);await portOperation(output,'open',signal);this.link=new Link(input,output,demoParse,signal);const info=await this.query(0);check(info.length===14&&info[1]===16&&((info[0]===3&&le(info,3,2)===4048)||(info[0]===4&&le(info,3,2)===4064)),'当前固件未支持这个项目库');this.projectBytes=le(info,3,2);await this.extensions();return info;}
+      try {await portOperation(input,'open',signal);await portOperation(output,'open',signal);this.link=new Link(input,output,demoParse,signal);const info=await this.query(0);check(info.length===14&&info[1]===16&&((info[0]===3&&le(info,3,2)===4048)||(info[0]===4&&le(info,3,2)===4064)),'The current firmware does not support this project library');this.projectBytes=le(info,3,2);await this.extensions();return info;}
       catch(e){if(this.link)await this.disconnect().catch(()=>{});else await closePorts(input,output).catch(()=>{});throw e;}
     }
     async disconnect(){if(this.link)await this.link.close();this.link=null;this.projectBytes=0;this.tuningBytes=0;}
@@ -601,12 +601,12 @@
       this.tuningBytes=0;this.programs=16;this.sampleCapacity=462848;this.trackRoles=false;this.bankAvailable=false;this.extendedDelay=false;
       try {
         const info=await this.query(21);
-        check(info.length===7&&(info[0]&~1)===0&&le(info,1,2)===4264&&le(info,3,4)===462848,'设备文件长度无效');
+        check(info.length===7&&(info[0]&~1)===0&&le(info,1,2)===4264&&le(info,3,4)===462848,'Invalid device file length');
         if(info[0]&1)this.tuningBytes=4264;
       } catch(error){if(error.deviceCode!==71)throw error;}
       try {
         const info=await this.query(22);
-        check(info.length===9&&info[0]===1&&info[1]===128&&info[2]===4&&info[3]<=1&&le(info,4,4)===446464&&(info[8]&~3)===0,'设备扩展能力回复无效');
+        check(info.length===9&&info[0]===1&&info[1]===128&&info[2]===4&&info[3]<=1&&le(info,4,4)===446464&&(info[8]&~3)===0,'Invalid device extension capability response');
         this.programs=128;this.sampleCapacity=446464;this.bankAvailable=!!info[3];this.trackRoles=!!(info[8]&1);this.extendedDelay=!!(info[8]&2);
       } catch(error){if(error.deviceCode!==71)throw error;}
     }
@@ -617,17 +617,17 @@
         for(let t=0;t<8;t++){const at=2048+t*223;if(bytes[at]===0&&bytes[at+2]>=16){if(!copied){bytes=bytes.slice();copied=true;}bytes[at+2]=0;bytes[at+3]=1;}}
         // The patch is embedded in the project; only its library label changes.
       }
-      check(this.extendedDelay||bytes[3849]<=127,'请先将延迟切换为旧版支持的 FREE 时间（约 353 毫秒以内），再写入旧固件');
+      check(this.extendedDelay||bytes[3849]<=127,'Before writing to older firmware, set delay to a supported FREE time of at most about 353 ms');
       if(this.tuningBytes)return tunedProject(bytes);
       if(bytes.length===4264){
-        check(bytes.subarray(4068,4260).every(value=>value===0),'请先更新设备固件，再写入含调音设置的项目');
+        check(bytes.subarray(4068,4260).every(value=>value===0),'Update the device firmware before writing a project with tuning settings');
         bytes=bytes.slice(0,4064);
       }
-      check(this.projectBytes!==4048||bytes.length===4048,'请先更新设备固件，再写入含 ARP 设置的项目');
+      check(this.projectBytes!==4048||bytes.length===4048,'Update the device firmware before writing a project with ARP settings');
       return this.projectBytes===4064?upgradeProject(bytes):bytes;
     }
     async query(command,payload=[],emptyOK=false) {
-      check(this.link&&!this.link.lost,'请先连接项目库');check(!this.pending,'文件传输正在进行');
+      check(this.link&&!this.link.lost,'Connect the project library first');check(!this.pending,'A file transfer is in progress');
       if([5,8,10].includes(command))this.onProjectChange?.();
       const link=this.link,token=this.token=(this.token+1)&16383,packet=demoFrame(command,token,payload);
       this.pending=true;
@@ -636,82 +636,82 @@
         for(let attempt=0;attempt<3;attempt++) {
           link.send(packet);const until=Date.now()+1000;
           while(Date.now()<until) {
-            const r=await link.read(Math.min(200,until-Date.now()));check(!link.lost,'USB 已断开，当前操作未完成');
+            const r=await link.read(Math.min(200,until-Date.now()));check(!link.lost,'USB disconnected; the operation is incomplete');
             if(!r||r.command!==(command|64)||r.token!==token)continue;
-            check(r.data.length>0,'设备回复不完整');const code=r.data[0];
-            if(code!==0&&!(emptyOK&&code===1))throw Object.assign(Error(code===1?'该项目槽为空':code===73?'旧采样库占用了扩展存储空间，请先备份并缩小采样库':code===72?'内存不足，当前项目保持不变':code===71?'文件或参数无效，当前项目保持不变':'设备操作失败：'+code),{deviceCode:code});
+            check(r.data.length>0,'Incomplete device response');const code=r.data[0];
+            if(code!==0&&!(emptyOK&&code===1))throw Object.assign(Error(code===1?'This project slot is empty':code===73?'An old sample bank overlaps extension storage. Back it up and reduce its size first':code===72?'Insufficient memory. The current project is unchanged':code===71?'Invalid file or parameters. The current project is unchanged':'Device operation failed: '+code),{deviceCode:code});
             return r.data.slice(1);
           }
         }
-        fail('设备未响应；请检查 USB 或固件是否支持项目库');
+        fail('Device did not respond. Check USB and project-library firmware support');
       } finally {this.pending=false;}
     }
     async download(kind,target=0) {
       if(kind===0&&this.tuningBytes)kind=3;
-      const head=await this.query(1,[kind,target]),size=le(head,0,2);check(head.length===2&&(kind?size===(kind===4?4096:kind===3?4264:kind===2?223:156):[4048,4064].includes(size)),'设备文件长度无效');
+      const head=await this.query(1,[kind,target]),size=le(head,0,2);check(head.length===2&&(kind?size===(kind===4?4096:kind===3?4264:kind===2?223:156):[4048,4064].includes(size)),'Invalid device file length');
       const bytes=new Uint8Array(size);
-      try {for(let at=0;at<size;at+=64){const n=Math.min(64,size-at),part=await this.query(2,[at&255,at>>8,n]);check(part.length===n,'文件片段不完整');bytes.set(part,at);}return bytes;}
+      try {for(let at=0;at<size;at+=64){const n=Math.min(64,size-at),part=await this.query(2,[at&255,at>>8,n]);check(part.length===n,'Incomplete file chunk');bytes.set(part,at);}return bytes;}
       finally {if(this.link&&!this.link.lost)await this.query(6).catch(()=>{});}
     }
     async saveProject(slot,bytes) {
-      check(Number.isInteger(slot)&&slot>=0&&slot<16,'请选择设备项目槽');
+      check(Number.isInteger(slot)&&slot>=0&&slot<16,'Choose a device project slot');
       if(bytes){bytes=this.projectPayload(bytes);await this.upload(0,0,bytes);}
       const expected=await this.download(0);
       check(!bytes||(bytes.length===expected.length&&bytes.every((value,i)=>value===expected[i])),
-        '设备工作区与待保存项目不一致，尚未写入项目槽');
+        'The device workspace differs from the project to save. No project slot was written');
       await this.query(7,[slot]);
       // Reload from persistent storage before comparing; an upload echo only
       // proves the RAM workspace changed, not that the slot was written.
       await this.query(8,[slot]);
       const saved=await this.download(0);
       check(saved.length===expected.length&&saved.every((value,i)=>value===expected[i]),
-        '保存后的读回校验不一致，请重新连接并检查设备项目槽');
+        'Saved project read-back did not match. Reconnect and check the device slot');
       return saved;
     }
     async samplesRead(progress=()=>{},signal) {
-      const info=await this.query(11);check(info.length===9&&info[0]===2,'设备采样库尚未就绪，可用内置库恢复');
-      const size=le(info,1,4);check(size>=512&&size<=466944,'采样库长度无效');
+      const info=await this.query(11);check(info.length===9&&info[0]===2,'The device sample bank is not ready. Restore it with the built-in bank');
+      const size=le(info,1,4);check(size>=512&&size<=466944,'Invalid sample bank length');
       const data=new Uint8Array(size);
-      for(let at=0;at<size;at+=64){check(!signal?.aborted,'采样读回已取消，尚未确认写入结果');const n=Math.min(64,size-at),p=await this.query(15,[at&255,(at>>>8)&255,(at>>>16)&255,at>>>24,n]);check(p.length===n,'采样片段不完整');data.set(p,at);progress((at+n)/size);}
+      for(let at=0;at<size;at+=64){check(!signal?.aborted,'Sample read-back cancelled; the write has not been verified');const n=Math.min(64,size-at),p=await this.query(15,[at&255,(at>>>8)&255,(at>>>16)&255,at>>>24,n]);check(p.length===n,'Incomplete sample chunk');data.set(p,at);progress((at+n)/size);}
       return data;
     }
     async samplesWrite(data,progress=()=>{},signal) {
-      check(data instanceof Uint8Array&&data.length>=512&&data.length<=(this.sampleCapacity||462848),'采样库长度无效');
+      check(data instanceof Uint8Array&&data.length>=512&&data.length<=(this.sampleCapacity||462848),'Invalid sample bank length');
       // Validate before erasing the device; every caller uses the same bank format.
       globalThis.FM1Samples.read(data);
       const info=await this.query(11);globalThis.FM1Samples.status(info);
-      check(info[0]!==1&&info[0]!==3,'设备采样库忙，请稍后重试');
-      const n=data.length;check(!signal?.aborted,'已取消');
+      check(info[0]!==1&&info[0]!==3,'The device sample bank is busy. Retry shortly');
+      const n=data.length;check(!signal?.aborted,'Cancelled');
       await this.query(12,[n&255,(n>>>8)&255,(n>>>16)&255,n>>>24]);
       try {
-        for(let at=0;at<n;at+=128){check(!signal?.aborted,'已取消；请重新写入完整采样库恢复');const part=data.slice(at,at+128);await this.query(13,[at&255,(at>>>8)&255,(at>>>16)&255,at>>>24,...part]);progress((at+part.length)/n*0.6);}
+        for(let at=0;at<n;at+=128){check(!signal?.aborted,'Cancelled. Write the full sample bank again to recover');const part=data.slice(at,at+128);await this.query(13,[at&255,(at>>>8)&255,(at>>>16)&255,at>>>24,...part]);progress((at+part.length)/n*0.6);}
         await this.query(14);
       } finally {if(this.link&&!this.link.lost)await this.query(16).catch(()=>{});}
       const saved=await this.samplesRead(value=>progress(0.6+value*0.39),signal);
-      check(saved.length===n&&saved.every((value,i)=>value===data[i]),'设备采样读回不一致，写入未确认成功；请重试');
+      check(saved.length===n&&saved.every((value,i)=>value===data[i]),'Device sample read-back differs. Writing was not verified; retry');
       progress(1);
     }
     async readBank(index){
-      check(this.programs===128&&Number.isInteger(index)&&index>=0&&index<4,'请先更新固件以使用 128 音色库');
+      check(this.programs===128&&Number.isInteger(index)&&index>=0&&index<4,'Update the firmware to use the 128-voice library');
       const raw=await this.download(4,index);bankFile(raw);return raw;
     }
     async writeBank(index,raw){
-      check(Number.isInteger(index)&&index>=0&&index<4,'音色库组号无效');bankFile(raw);
+      check(Number.isInteger(index)&&index>=0&&index<4,'Invalid voice group number');bankFile(raw);
       await this.upload(4,index,raw);const saved=await this.readBank(index);
-      check(saved.every((v,i)=>v===raw[i]),'音色库读回不一致，请重新读取检查');return saved;
+      check(saved.every((v,i)=>v===raw[i]),'Voice bank verification failed. Read it again to check');return saved;
     }
     async saveVoice(program,patch){
-      check(Number.isInteger(program)&&program>=0&&program<128,'音色编号无效');
+      check(Number.isInteger(program)&&program>=0&&program<128,'Invalid voice number');
       const voice=packVoice(patch),index=program>>5,raw=await this.readBank(index);
       raw.set(voice,(program&31)*128);return this.writeBank(index,raw);
     }
     async upload(kind,target,bytes) {
       if(kind===1)validateVoice(bytes);
       else if(kind===2){
-        check(bytes.length===223,'文件长度无效');
+        check(bytes.length===223,'Invalid file length');
         if((this.programs||16)<128&&bytes[0]===0&&bytes[2]>=16){bytes=bytes.slice();bytes[2]=0;bytes[3]=1;}
       }
-      else if(kind===4){check(this.programs===128,'请先更新固件以使用 128 音色库');bankFile(bytes);}
+      else if(kind===4){check(this.programs===128,'Update the firmware to use the 128-voice library');bankFile(bytes);}
       else {
         bytes=this.projectPayload(bytes);
         if(bytes.length===4264)kind=3;

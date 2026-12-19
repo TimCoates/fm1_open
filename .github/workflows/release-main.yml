@@ -59,11 +59,29 @@ jobs:
             throw 'Code::Blocks did not open a main window within 60 seconds.'
           }
           Write-Host 'Code::Blocks opened; requesting a graceful close.'
-          if (!$process.CloseMainWindow() -or !$process.WaitForExit(30000)) {
-            Stop-Process -Id $process.Id -Force
-            throw 'Code::Blocks did not close within 30 seconds.'
+          if ($process.CloseMainWindow() -and $process.WaitForExit(5000)) {
+            Write-Host 'Code::Blocks closed gracefully.'
+          } else {
+            $process.Refresh()
+            if (!$process.HasExited) {
+              Write-Host "Graceful close did not finish; force-stopping Code::Blocks process $($process.Id)."
+              Stop-Process -Id $process.Id -Force
+            }
+            if (!$process.WaitForExit(10000)) {
+              throw "Code::Blocks process $($process.Id) did not exit after force-stop."
+            }
+            Write-Host 'Code::Blocks force-closed successfully.'
           }
           Write-Host ("Code::Blocks initialized and closed successfully in {0:N0} seconds." -f $timer.Elapsed.TotalSeconds)
+          $configFile = Join-Path (Join-Path $env:APPDATA 'CodeBlocks') 'default.conf'
+          if (!(Test-Path -LiteralPath $configFile -PathType Leaf)) {
+            throw "Code::Blocks did not create its user configuration: $configFile"
+          }
+          $config = Get-Item -LiteralPath $configFile
+          if ($config.Length -eq 0) {
+            throw "Code::Blocks created an empty user configuration: $configFile"
+          }
+          Write-Host ("Code::Blocks user configuration initialized: {0} ({1:N0} bytes)" -f $config.FullName, $config.Length)
 
       - name: Download JieLi toolchain installer
         if: steps.jieli-cache.outputs.cache-hit != 'true'

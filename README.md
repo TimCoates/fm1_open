@@ -31,7 +31,7 @@ Firmware switching does not make project and sample formats interchangeable. Kee
 
 To back up the independent voice library, read and export groups A–D separately. Project files do not contain sample audio. Restore custom samples from their sample bank backup; writing the built-in sample bank replaces the current samples.
 
-The eight sample slots share about 19.55 seconds of new sample storage. Existing larger banks remain readable; they may need to be backed up and reduced before writing the independent DX7 library.
+The eight sample slots share about 19.37 seconds (432 KiB) of new sample storage. Existing larger banks remain readable; they may need to be backed up and reduced before writing the independent DX7 library.
 
 ## Build
 

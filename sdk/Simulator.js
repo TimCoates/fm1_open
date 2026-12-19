@@ -40,6 +40,12 @@
           case 'open': result=c.sim_open(message.page); if(result)throw Error('The current engine does not support this editing page.'); break;
           case 'preset': result=c.sim_preset(message.index); break;
           case 'step': result=c.sim_step(message.index,message.toggle?1:0); break;
+          case 'section': result=c.sim_section_set(message.track,message.section); break;
+          case 'section-copy': result=c.sim_section_copy(message.track); break;
+          case 'chain-slot': result=c.sim_chain_slot_set(message.track,message.slot,message.section); break;
+          case 'chain-mode': result=c.sim_chain_mode_set(message.track,message.mode); break;
+          case 'chain-insert': result=c.sim_chain_insert(message.track,message.slot,message.section); break;
+          case 'chain-remove': result=c.sim_chain_remove(message.track,message.slot); break;
           case 'lcd': result=c.sim_lcd(message.context,message.action,message.index,message.owner,message.delta); break;
           case 'midi':
             if (!message.data || message.data.length>1024) throw Error('Invalid MIDI data');
@@ -47,15 +53,15 @@
             result=c.sim_midi(message.data.length); break;
           case 'export':
             result=message.timbre?c.sim_timbre_export():message.patch?c.sim_patch_export():c.sim_export();
-            if (!result) data=new Uint8Array(c.memory.buffer,c.sim_file(),message.timbre?223:message.patch?156:4264).slice();
+            if (!result) data=new Uint8Array(c.memory.buffer,c.sim_file(),message.timbre?223:message.patch?156:6530).slice();
             break;
           case 'snapshot':
             result=c.sim_export();
-            if(!result)data={bytes:new Uint8Array(c.memory.buffer,c.sim_file(),4264).slice(),revision:this.projectRevision()};
+            if(!result)data={bytes:new Uint8Array(c.memory.buffer,c.sim_file(),6530).slice(),revision:this.projectRevision()};
             break;
           case 'factory':
             result=c.sim_factory_project(message.index);
-            if(!result)data=new Uint8Array(c.memory.buffer,c.sim_file(),4264).slice();
+            if(!result)data=new Uint8Array(c.memory.buffer,c.sim_file(),6530).slice();
             break;
           case 'factories':
             data=[];
@@ -67,7 +73,7 @@
             }
             break;
           case 'import':
-            if (!message.data || (message.timbre?message.data.length!==223:message.patch?message.data.length!==156:![4048,4064,4264].includes(message.data.length))) throw Error('Invalid file length');
+            if (!message.data || (message.timbre?message.data.length!==223:message.patch?message.data.length!==156:![4048,4064,4248,4264,6330,6530].includes(message.data.length))) throw Error('Invalid file length');
             new Uint8Array(c.memory.buffer,c.sim_file(),message.data.length).set(message.data);
             result=message.timbre?c.sim_timbre_import():message.patch?c.sim_patch_import():c.sim_import(message.data.length); break;
           case 'library-read':
@@ -77,14 +83,14 @@
             new Uint8Array(c.memory.buffer,c.sim_file(),4096).set(message.data);result=c.sim_library_write(message.bank);break;
           case 'clear': c.sim_clear(); break;
           case 'samples': {
-            if (!(message.data instanceof Uint8Array) || message.data.length<512 || message.data.length>446464) throw Error('Invalid sample bank length');
-            const flash=new Uint8Array(c.memory.buffer,c.sim_flash()+69632,466944),previous=flash.slice();
+            if (!(message.data instanceof Uint8Array) || message.data.length<512 || message.data.length>442368) throw Error('Invalid sample bank length');
+            const flash=new Uint8Array(c.memory.buffer,c.sim_flash()+73728,462848),previous=flash.slice();
             // Keep the final 20480 bytes (DX7 library and per-project tuning). The full backup
             // still permits rollback of a pre-cap bank on validation failure.
-            flash.fill(255,0,446464);flash.set(message.data);
+            flash.fill(255,0,442368);flash.set(message.data);
             result=c.sim_sample_bank(message.data.length);
             if(result){
-              new Uint8Array(c.memory.buffer,c.sim_flash()+69632,466944).set(previous);
+              new Uint8Array(c.memory.buffer,c.sim_flash()+73728,462848).set(previous);
               c.sim_sample_bank(previous.length);
             }
             break;
@@ -97,7 +103,7 @@
       }
       projectRevision(){return this.c.sim_edit_revision()+':'+this.c.sim_project_revision();}
       frame(force=false) {
-        const c=this.c,message={type:'frame',state:new Uint8Array(c.memory.buffer,c.sim_state(),225).slice()};
+        const c=this.c,message={type:'frame',state:new Uint8Array(c.memory.buffer,c.sim_state(),409).slice()};
         const name=new Uint8Array(c.memory.buffer,c.sim_project_name(),12),position=c.sim_preset_position();
         const targets=c.sim_lcd_targets(),count=c.sim_lcd_count();
         const labels=new Uint8Array(c.memory.buffer,c.sim_knobs(),128);
@@ -207,7 +213,7 @@
   const setText=(node,value)=>{node.textContent=String(value??'');};
   const setAttr=(node,name,value)=>node.setAttribute(name,String(value??''));
   const storageKey='fm1.simulator.flash.v4',pending=new Map();
-  let context,node,gain,analyser,meterData,state,workspace,preview,wasm,ready=false,starting=false,audioOn=false,handoff=false,sequence=0,selectedFile,fileRevision=0,voices=[],midiInput,midiAccess,midiConnecting=false,presetBusy=false;
+  let context,node,gain,analyser,meterData,state,workspace,preview,wasm,ready=false,starting=false,audioOn=false,handoff=false,sequence=0,selectedFile,fileRevision=0,voices=[],midiInput,midiAccess,midiConnecting=false,presetBusy=false,sectionChainCursor=Array(8).fill(0);
   const waiting=[],wakingKeys=new Map();let startTask,wakingPlay,muted=false;
   const say=text=>{setText($('sim-status'),text);};
   const image=$('sim-screen').getContext('2d'),pixels=image.createImageData(240,240);
@@ -218,6 +224,7 @@
   function encode(bytes){let text='';for(let i=0;i<bytes.length;i+=16384)text+=String.fromCharCode(...bytes.subarray(i,i+16384));return btoa(text);}
   function decode(text){return Uint8Array.from(atob(text),c=>c.charCodeAt(0));}
   function save(bytes,name){const url=URL.createObjectURL(new Blob([bytes],{type:'application/octet-stream'})),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+  const factoryCount=()=>Math.max(0,$('sim-factory').options.length-1);
   function availability() {
     for(const element of ui.controls)element.disabled=!ready;
     $('sim-start').disabled=starting||!ready;
@@ -233,7 +240,7 @@
     $('sim-engine-state').hidden=ready;$('sim-audio-state').hidden=!ready;
     for(const id of ['sim-preset-prev','sim-preset-next','sim-factory','sim-factory-load'])$(id).disabled=!ready||presetBusy;
     $('sim-preset-prev').disabled||=!!workspace?.factory&&workspace.slot===0;
-    $('sim-preset-next').disabled||=!!workspace?.factory&&workspace.slot===15;
+    $('sim-preset-next').disabled||=!!workspace?.factory&&workspace.slot>=factoryCount()-1;
     $('sim-factory-load').disabled||=$('sim-factory').value==='';
     $('sim-factory-export').disabled=!ready||$('sim-factory').value==='';
     for(const id of ['sim-save-device','sim-read-device'])$(id).disabled=!ready||syncDevice.busy||!navigator.requestMIDIAccess;
@@ -317,6 +324,31 @@
     }
   }
 
+  function updateSectionControls(current){
+    if(!current||current.length<409)return;
+    const track=current[0],at=225+track*7,count=current[at+3],chainAt=281+track*16;
+    sectionChainCursor[track]=Math.max(0,Math.min(Math.max(0,count-1),sectionChainCursor[track]));
+    const slot=$('sim-chain-slot');
+    if(slot.options.length!==count){
+      slot.replaceChildren();
+      for(let i=0;i<count;i++){
+        const option=document.createElement('option');option.value=String(i);
+        slot.append(option);
+      }
+    }
+    for(let i=0;i<count;i++){
+      const section=current[chainAt+i],option=slot.options[i];
+      setText(option,'Slot '+(i+1)+' · '+String.fromCharCode(65+section));
+    }
+    $('sim-section').value=String(current[at]);
+    $('sim-chain-mode').value=String(current[at+4]);
+    slot.value=String(sectionChainCursor[track]);
+    $('sim-chain-section').value=String(current[chainAt+sectionChainCursor[track]]);
+    const mode=['Single loop','Loop chain','Hold last'][current[at+4]];
+    const chain=Array.from({length:count},(_,i)=>String.fromCharCode(65+current[chainAt+i])).join(' → ');
+    setText($('sim-section-status'),'Edit '+String.fromCharCode(65+current[at])+' · Active '+String.fromCharCode(65+current[at+1])+' · Next '+String.fromCharCode(65+current[at+2])+' · '+mode+' · '+chain);
+    $('sim-section-copy').textContent='Copy '+String.fromCharCode(65+current[at])+' to '+String.fromCharCode(66-current[at]);
+  }
   function receive(message) {
     if(message.id){const item=pending.get(message.id);if(item){clearTimeout(item.timer);pending.delete(message.id);message.error?item.reject(Error(message.error)):item.resolve(message.data);}return;}
     if(message.error){say(message.error);return;}
@@ -382,6 +414,9 @@
     if(selectionChanged){$('sim-track').value=state[0];$('sim-source').value=state[8+state[0]*20];}
     for(let t=0;t<8;t++){
       const at=8+t*20,{button,source,level,dots}=ui.tracks[t];
+      const sectionAt=225+t*7,edit=state[sectionAt],active=state[sectionAt+1],next=state[sectionAt+2];
+      const followsPlayback=!!state[sectionAt+6],displayLength=followsPlayback?state[217+t]:state[209+t];
+      setText(button.querySelector('.track-section'),'EDIT '+String.fromCharCode(65+edit)+' · PLAY '+String.fromCharCode(65+active)+' → '+String.fromCharCode(65+next));
       if(!before||before[0]!==state[0])button.classList.toggle('selected',state[0]===t);
       if(!before||before[at]!==state[at])setText(source,sources[state[at]]);
       if(!before||before[at+3]!==state[at+3])level.style.setProperty('--level',(state[at+3]/127*100)+'%');
@@ -389,14 +424,17 @@
         const mask=at+12+byte,changed=before?before[mask]^state[mask]:255;
         if(changed)for(let bit=0;bit<8;bit++)if(changed&(1<<bit))dots[byte*8+bit].classList.toggle('on',!!(state[mask]&(1<<bit)));
       }
-      if(!before||before[209+t]!==state[209+t])
-        for(let i=0;i<64;i++)dots[i].classList.toggle('outside',i>=state[209+t]);
-      if(!before||before[at+6]!==state[at+6]||before[at+7]!==state[at+7]){
-        if(before&&before[at+6]&&before[at+7]<64)dots[before[at+7]].classList.remove('play');
-        if(state[at+6]&&state[at+7]<64)dots[state[at+7]].classList.add('play');
+      const previousDisplayLength=before?(before[sectionAt+6]?before[217+t]:before[209+t]):0;
+      if(!before||previousDisplayLength!==displayLength)
+        for(let i=0;i<64;i++)dots[i].classList.toggle('outside',i>=displayLength);
+      if(!before||before[at+6]!==state[at+6]||before[at+7]!==state[at+7]||
+          before[sectionAt]!==edit||before[sectionAt+1]!==active||before[sectionAt+6]!==state[sectionAt+6]){
+        if(before&&before[at+6]&&before[sectionAt+6]&&before[at+7]<64)dots[before[at+7]].classList.remove('play');
+        if(state[at+6]&&followsPlayback&&state[at+7]<64)dots[state[at+7]].classList.add('play');
       }
-      if(!before||before[at+4]!==state[at+4]||before[at+5]!==state[at+5]||before[209+t]!==state[209+t]||before[217+t]!==state[217+t])setAttr(button,'title','Track '+(t+1)+' · '+state[209+t]+' steps'+(state[217+t]!==state[209+t]?' · next loop: '+state[217+t]+' steps':'')+(state[at+4]?' · muted':'')+(state[at+5]?' · solo':''));
+      if(!before||before[at+4]!==state[at+4]||before[at+5]!==state[at+5]||before[209+t]!==state[209+t]||before[217+t]!==state[217+t]||before[sectionAt]!==edit||before[sectionAt+1]!==active)setAttr(button,'title','Track '+(t+1)+' · Edit '+String.fromCharCode(65+edit)+' · '+state[209+t]+' steps · Play '+String.fromCharCode(65+active)+' · '+state[217+t]+' steps'+(state[at+4]?' · muted':'')+(state[at+5]?' · solo':''));
     }
+    updateSectionControls(state);
     for(const [button,at]of ui.leds)if(!before||before[at]!==state[at])button.classList.toggle('lit',!!state[at]);
     if(message.flash){try{localStorage.setItem(storageKey,encode(message.flash));$('sim-storage-warning').hidden=true;}catch(_){$('sim-storage-warning').hidden=false;}}
     if(selectionChanged||!oldWorkspace||workspace?.slot!==oldWorkspace.slot||workspace?.factory!==oldWorkspace.factory)availability();
@@ -686,7 +724,7 @@
   function buildControls() {
     for(let t=0;t<8;t++){
       const button=document.createElement('button');button.id='sim-track-'+t;button.className='track-tile';button.dataset.sim='';button.disabled=true;
-      button.innerHTML='<span class="track-number">'+String(t+1).padStart(2,'0')+'</span><span class="track-source"></span><span class="track-level"></span><span class="track-steps">'+'<i></i>'.repeat(64)+'</span>';
+      button.innerHTML='<span class="track-number">'+String(t+1).padStart(2,'0')+'</span><span class="track-source"></span><span class="track-section"></span><span class="track-level"></span><span class="track-steps">'+'<i></i>'.repeat(64)+'</span>';
       button.addEventListener('click',()=>select(t,6).catch(e=>say(e.message)));$('sim-tracks').append(button);
       const option=document.createElement('option');option.value=t;setText(option,'Track '+(t+1));$('sim-track').append(option);
     }
@@ -760,9 +798,28 @@
     if(confirm('Changing engines resets this track’s sound. Switching between drums and melody also clears its steps. Continue?'))await select(track,source);
     else $('sim-source').value=String(state[8+track*20]);
   });
+  $('sim-section').onchange=()=>action(()=>request('section',{track:Number($('sim-track').value),section:Number($('sim-section').value)}));
+  $('sim-chain-mode').onchange=()=>action(()=>request('chain-mode',{track:Number($('sim-track').value),mode:Number($('sim-chain-mode').value)}));
+  $('sim-chain-slot').onchange=()=>{
+    const track=Number($('sim-track').value);
+    sectionChainCursor[track]=Number($('sim-chain-slot').value);
+    updateSectionControls(state);
+  };
+  $('sim-chain-section').onchange=()=>action(()=>request('chain-slot',{
+    track:Number($('sim-track').value),slot:sectionChainCursor[Number($('sim-track').value)],
+    section:Number($('sim-chain-section').value)
+  }));
+  $('sim-section-copy').onclick=()=>action(()=>request('section-copy',{track:Number($('sim-track').value)}));
+  $('sim-chain-insert').onclick=()=>action(()=>request('chain-insert',{
+    track:Number($('sim-track').value),slot:sectionChainCursor[Number($('sim-track').value)]+1,
+    section:Number($('sim-chain-section').value)
+  }));
+  $('sim-chain-remove').onclick=()=>action(()=>request('chain-remove',{
+    track:Number($('sim-track').value),slot:sectionChainCursor[Number($('sim-track').value)]
+  }));
   $('sim-project-export').onclick=()=>action(async()=>{save(FM1Web.projectFile(await request('export')),'FM1-simulation.fm1');say('Browser workspace project exported.');});
   async function loadPreset(index){
-    if(presetBusy||!Number.isInteger(index)||index<0||index>=16)return;
+    if(presetBusy||!Number.isInteger(index)||index<0||index>=factoryCount())return;
     presetBusy=true;availability();
     try{
       await request('preset',{index});
@@ -773,7 +830,7 @@
   $('sim-factory-load').onclick=()=>action(()=>loadPreset(Number($('sim-factory').value)));
   $('sim-factory').onchange=()=>action(()=>loadPreset(Number($('sim-factory').value)));
   $('sim-preset-prev').onclick=()=>action(()=>loadPreset(workspace?.factory?Math.max(0,workspace.slot-1):0));
-  $('sim-preset-next').onclick=()=>action(()=>loadPreset(workspace?.factory?Math.min(15,workspace.slot+1):0));
+  $('sim-preset-next').onclick=()=>action(()=>loadPreset(workspace?.factory?Math.min(factoryCount()-1,workspace.slot+1):0));
   $('sim-factory-export').onclick=()=>action(async()=>{
     const index=Number($('sim-factory').value),data=await request('factory',{index});
     save(FM1Web.projectFile(data),'FM1-'+String(index+1).padStart(2,'0')+'-'+String.fromCharCode(...data.slice(3836,3848)).trim()+'.fm1');
@@ -798,7 +855,7 @@
   $('sim-file').onchange=async()=>{
     const revision=++fileRevision;selectedFile=undefined;voices=[];$('sim-voice').replaceChildren();$('sim-voice').hidden=true;availability();const file=$('sim-file').files[0];if(!file)return;
     try {
-    if(file.size>4280)throw Error('Choose a .fm1 project, .fm1t sound or DX7 .syx patch file');const bytes=new Uint8Array(await file.arrayBuffer());
+    if(file.size>6546)throw Error('Choose a .fm1 project, .fm1t sound or DX7 .syx patch file');const bytes=new Uint8Array(await file.arrayBuffer());
     if(revision!==fileRevision)return;
     if(bytes[0]===240){voices=FM1Web.readVoices(bytes);voices.forEach((voice,i)=>{const option=document.createElement('option');option.value=i;option.textContent=(i+1)+' · '+String.fromCharCode(...voice.slice(145,155)).replace(/[^\x20-\x7e]/g,'?');$('sim-voice').append(option);});selectedFile={patch:true,bank:bytes.length===4104?bytes.slice(6,4102):undefined};}
     else if(bytes[3]===84) selectedFile={timbre:true,data:FM1Web.readTimbreFile(bytes)};
@@ -816,7 +873,7 @@
     const data=await globalThis.FM1Workbench.read();
     await request('import',{data});rememberDeviceSnapshot(data,'read');say('Device project loaded into the browser workspace.');
   });
-  $('sim-clear').onclick=()=>action(async()=>{if(confirm('Clear all 16 project slots in this browser and restore default engines? Samples and monitor volume are preserved. Device contents will not change.')){await request('clear');say('Browser project saves cleared. Samples and monitor volume are preserved.');}});
+  $('sim-clear').onclick=()=>action(async()=>{if(confirm('Clear all 8 project slots in this browser and restore default engines? Samples and monitor volume are preserved. Device contents will not change.')){await request('clear');say('Browser project saves cleared. Samples and monitor volume are preserved.');}});
   $('sim-midi').onclick=()=>action(async()=>{
     if(midiConnecting)return;
     if(!ready)throw Error('Start the simulator first');if(!navigator.requestMIDIAccess)throw Error('This browser does not support MIDI input. Use desktop Chrome or Edge');

@@ -11,7 +11,8 @@
  * sector consequently has room for its own CRC/commit header. The shared
  * project staging sector holds an entire replacement until recovery finishes;
  * an interrupted write never destroys the last committed bank. */
-enum { BANK_MAGIC=0x31424d46U, STAGE=GROOVE_PROJECT_SLOTS*4096, PACKED_VOICE=112 };
+enum { BANK_MAGIC=0x31424d46U,
+       STAGE=GROOVE_PROJECT_SLOTS*GROOVE_PROJECT_SECTORS*4096, PACKED_VOICE=112 };
 struct bank { uint32_t magic, version, index, crc, commit; uint8_t voice[32][PACKED_VOICE]; };
 _Static_assert(sizeof(struct bank) <= 4096, "DX7 bank and journal fit one sector");
 static const struct bank *banks[4];

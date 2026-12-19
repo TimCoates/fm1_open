@@ -234,5 +234,6 @@ int groove_factory_build(unsigned index, struct groove_project *p)
             }
         }
     }
+    groove_sequence_sections_init(p);
     return groove_project_valid(p) ? 0 : GROOVE_PROJECT_INVALID;
 }

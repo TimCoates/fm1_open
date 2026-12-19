@@ -23,7 +23,7 @@ static void capture_tuning(struct groove_tuning t[GROOVE_TRACKS])
 enum { RECORD_QUEUE = 128 };
 static struct {
     unsigned read, write, overflow, changed, activity[GROOVE_TRACKS];
-    struct { uint8_t track, note, velocity, step, alt; } event[RECORD_QUEUE];
+    struct { uint8_t track, note, velocity, step, alt, section; } event[RECORD_QUEUE];
 } queue;
 static struct {
     struct groove_step step[64];
@@ -31,6 +31,16 @@ static struct {
     struct groove_sequence_options options;
     unsigned count, type, ready;
 } clipboard;
+static struct groove_step *project_steps(struct groove_project *p, unsigned section,
+                                         unsigned track)
+{
+    return section ? p->sections.step[section - 1][track] : p->step[track];
+}
+static struct groove_parameter_lock *project_locks(struct groove_project *p,
+                                                    unsigned section)
+{
+    return section ? p->sections.lock[section - 1] : p->sequence.lock;
+}
 static unsigned project_hash(const struct groove_project *p)
 {
     const uint8_t *b = (const uint8_t *)p;
@@ -223,6 +233,8 @@ FM1_DSP_CODE void groove_record_midi(const uint8_t *m, size_t n)
     queue.event[w].velocity = type == 0x90 ? m[2] : 0;
     queue.event[w].step = (uint8_t)position;
     queue.event[w].alt = (uint8_t)groove_alt_held(track);
+    queue.event[w].section = (uint8_t)(position == 255
+        ? groove_sequence_edit_section(track) : groove_sequence_play_section(track));
     queue.write = next;
 }
 unsigned groove_midi_activity(unsigned track)
@@ -250,6 +262,7 @@ void groove_edit_poll(void)
         unsigned r = queue.read;
         unsigned t = queue.event[r].track, note = queue.event[r].note,
                  velocity = queue.event[r].velocity, step = queue.event[r].step, alt = queue.event[r].alt;
+        unsigned section = queue.event[r].section;
         queue.read = (r + 1U) & (RECORD_QUEUE - 1U);
         if (!recording || t >= GROOVE_TRACKS || groove_track_role(t) != GROOVE_TRACK_NORMAL)
             continue;
@@ -266,6 +279,8 @@ void groove_edit_poll(void)
         unsigned stopped = step == 255;
         if (stopped)
             step = cursor[t];
+        unsigned edit_section = groove_sequence_edit_section(t);
+        groove_sequence_edit_section_set(t, section);
         if (pads) {
             if (velocity)
                 groove_sequence_edit(t, step, note, velocity);
@@ -299,6 +314,7 @@ void groove_edit_poll(void)
             cursor[t] = (uint8_t)((cursor[t] + 1U) % groove_sequence_length(t));
             take_step[t] = 255;
         }
+        groove_sequence_edit_section_set(t, edit_section);
     }
     /* Compare only after an edit settles; never hash in the audio callback. */
     if (hash_pending && fm1_millis() - check_time >= 500U && !recording) {
@@ -320,11 +336,13 @@ __attribute__((cold, minsize)) int groove_edit_copy(unsigned track, unsigned ste
     int r = groove_arrangement_capture(p);
     if (r)
         return r;
+    unsigned section = groove_sequence_edit_section(track);
     unsigned first = scope == 2 ? 0 : scope == 1 ? step & ~15U : step;
     clipboard.count = scope == 2 ? 64 : scope == 1 ? 16 : 1;
-    memcpy(clipboard.step, p->step[track] + first, clipboard.count * sizeof clipboard.step[0]);
+    memcpy(clipboard.step, project_steps(p, section, track) + first,
+           clipboard.count * sizeof clipboard.step[0]);
     clipboard.preset = p->preset[track];
-    clipboard.options = p->sequence;
+    groove_sequence_options_copy(track, &clipboard.options);
     clipboard.type = p->preset[track].type;
     clipboard.ready = 1;
     for (unsigned i = 0; i < GROOVE_LOCKS; ++i) {
@@ -358,35 +376,42 @@ __attribute__((cold, minsize)) int groove_edit_paste(unsigned track, unsigned st
     int r = groove_arrangement_capture(p);
     if (r)
         return r;
+    unsigned section = groove_sequence_edit_section(track);
+    struct groove_step *steps = project_steps(p, section, track);
+    struct groove_parameter_lock *locks = project_locks(p, section);
+    struct groove_sequence_options options;
+    groove_sequence_options_copy(track, &options);
     if (scope == 2)
         p->preset[track] = clipboard.preset;
-    memcpy(p->step[track] + first, clipboard.step, count * sizeof clipboard.step[0]);
+    memcpy(steps + first, clipboard.step, count * sizeof clipboard.step[0]);
     unsigned melodic = clipboard.type != GROOVE_808 && clipboard.type != GROOVE_SAMPLE;
     if (melodic) {
         unsigned used = 0;
         for (unsigned t = 0; t < 8; ++t)
             if (p->preset[t].type != GROOVE_808 && p->preset[t].type != GROOVE_SAMPLE)
                 for (unsigned s = 0; s < 64; ++s)
-                    if (t != track || s < first || s >= first + count) {
-                        unsigned c = p->step[t][s].drums & 31U;
-                        if (c)
-                            used |= 1U << (c - 1);
-                    }
+                    for (unsigned sec = 0; sec < NUM_SECTIONS; ++sec)
+                        if (t != track || sec != section || s < first || s >= first + count) {
+                            unsigned c = (sec ? p->sections.step[sec - 1][t][s].drums
+                                              : p->step[t][s].drums) & 31U;
+                            if (c)
+                                used |= 1U << (c - 1);
+                        }
         unsigned map[17] = {0};
         for (unsigned s = first; s < first + count; ++s) {
-            unsigned id = p->step[track][s].drums & 31U;
+            unsigned id = steps[s].drums & 31U;
             if (!id)
                 continue;
             if (!map[id]) {
                 for (unsigned i = 0; i < 16; ++i)
-                    if (!memcmp(p->sequence.chord[i], clipboard.options.chord[id - 1], 8)) {
+                    if (!memcmp(options.chord[i], clipboard.options.chord[id - 1], 8)) {
                         map[id] = i + 1;
                         break;
                     }
                 if (!map[id])
                     for (unsigned i = 0; i < 16; ++i)
                         if (!(used & (1U << i))) {
-                            memcpy(p->sequence.chord[i], clipboard.options.chord[id - 1], 8);
+                            memcpy(options.chord[i], clipboard.options.chord[id - 1], 8);
                             map[id] = i + 1;
                             break;
                         }
@@ -394,28 +419,34 @@ __attribute__((cold, minsize)) int groove_edit_paste(unsigned track, unsigned st
                     return -2;
                 used |= 1U << (map[id] - 1);
             }
-            p->step[track][s].drums = (uint16_t)((p->step[track][s].drums & ~31U) | map[id]);
+            steps[s].drums = (uint16_t)((steps[s].drums & ~31U) | map[id]);
         }
     }
     for (unsigned i = 0; i < 16; ++i)
-        if (p->sequence.lock[i].track == track && p->sequence.lock[i].step >= first &&
-            p->sequence.lock[i].step < first + count)
-            p->sequence.lock[i].track = 255;
+        if (locks[i].track == track && locks[i].step >= first &&
+            locks[i].step < first + count)
+            locks[i].track = 255;
     for (unsigned i = 0; i < 16; ++i)
         if (clipboard.options.lock[i].track != 255 &&
             (scope == 2 || clipboard.type == groove_source_type(track))) {
             unsigned slot = 16;
             for (unsigned j = 0; j < 16; ++j)
-                if (p->sequence.lock[j].track == 255) {
+                if (locks[j].track == 255) {
                     slot = j;
                     break;
                 }
             if (slot == 16)
                 return -2;
-            p->sequence.lock[slot] = clipboard.options.lock[i];
-            p->sequence.lock[slot].track = (uint8_t)track;
-            p->sequence.lock[slot].step += (uint8_t)first;
+            locks[slot] = clipboard.options.lock[i];
+            locks[slot].track = (uint8_t)track;
+            locks[slot].step += (uint8_t)first;
         }
+    memcpy(options.lock, locks, sizeof options.lock);
+    if (section) {
+        memcpy(p->sections.lock[section - 1], options.lock, sizeof options.lock);
+        memcpy(options.lock, p->sequence.lock, sizeof options.lock);
+    }
+    p->sequence = options;
     if (!groove_project_valid(p))
         return -1;
     if (scope < 2) {
@@ -423,8 +454,8 @@ __attribute__((cold, minsize)) int groove_edit_paste(unsigned track, unsigned st
          * arpeggiators and the transport instead of reloading every engine. */
         groove_edit_checkpoint(0x80000U + track);
         fm1_web_pause();
-        groove_sequence_replace(track, first, p->step[track] + first, count);
-        groove_sequence_options_set(&p->sequence);
+        groove_sequence_replace(track, first, steps + first, count);
+        groove_sequence_options_set(track, &options);
         fm1_web_resume();
         return 0;
     }
@@ -454,11 +485,11 @@ __attribute__((cold, minsize)) int groove_edit_clear(unsigned track, unsigned st
     groove_edit_checkpoint(0x90000U + track * 64 + step);
     groove_sequence_replace(track, first, cells, count);
     struct groove_sequence_options o;
-    groove_sequence_options_copy(&o);
+    groove_sequence_options_copy(track, &o);
     for (unsigned i = 0; i < 16; ++i)
         if (o.lock[i].track == track && o.lock[i].step >= first && o.lock[i].step < first + count)
             o.lock[i].track = 255;
-    groove_sequence_options_set(&o);
+    groove_sequence_options_set(track, &o);
     return 0;
 }
 __attribute__((cold, minsize)) int groove_edit_repeat(unsigned track, unsigned steps)
@@ -474,7 +505,7 @@ __attribute__((cold, minsize)) int groove_edit_repeat(unsigned track, unsigned s
     for (unsigned s = old; s < steps; ++s)
         cells[s] = cells[s % old];
     struct groove_sequence_options options;
-    groove_sequence_options_copy(&options);
+    groove_sequence_options_copy(track, &options);
     for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
         if (options.lock[i].track == track && options.lock[i].step >= old &&
             options.lock[i].step < steps)
@@ -495,7 +526,7 @@ __attribute__((cold, minsize)) int groove_edit_repeat(unsigned track, unsigned s
     unsigned busy = undo_busy;
     undo_busy = 1;
     groove_sequence_replace(track, 0, cells, steps);
-    groove_sequence_options_set(&options);
+    groove_sequence_options_set(track, &options);
     groove_sequence_length_set(track, steps);
     undo_busy = busy;
     return 0;

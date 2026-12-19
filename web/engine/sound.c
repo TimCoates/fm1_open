@@ -967,14 +967,16 @@ __attribute__((cold, minsize)) int groove_source_set(unsigned track, unsigned ty
     if (track_roles[track] == GROOVE_TRACK_NORMAL) {
         if (!!old_pads != !!groove_pad_count(track)) {
             struct groove_step cells[64] = {{0}};
-            for (unsigned i = 0; i < 64; ++i) cells[i].note = groove_pad_count(track) ? 0 : 60;
-            groove_sequence_replace(track, 0, cells, 64);
+            unsigned edit = groove_sequence_edit_section(track);
+            for (unsigned section = 0; section < NUM_SECTIONS; ++section) {
+                for (unsigned i = 0; i < GROOVE_STEPS; ++i)
+                    cells[i].note = groove_pad_count(track) ? 0 : 60;
+                groove_sequence_edit_section_set(track, section);
+                groove_sequence_replace(track, 0, cells, GROOVE_STEPS);
+            }
+            groove_sequence_edit_section_set(track, edit);
         }
-        struct groove_sequence_options options;
-        groove_sequence_options_copy(&options);
-        for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
-            if (options.lock[i].track == track) options.lock[i].track = 255;
-        groove_sequence_options_set(&options);
+        groove_sequence_track_locks_clear(track);
     }
     groove_sequence_source_changed(track);
     stereo_refresh();
@@ -1894,6 +1896,15 @@ __attribute__((cold, minsize)) int groove_project_capture(struct groove_project 
             memset(p->step[t], 0, sizeof p->step[t]);
             if (!groove_pad_count(t)) for (unsigned step=0;step<64;++step) p->step[t][step].note=60;
             for (unsigned i=0;i<GROOVE_LOCKS;++i) if (p->sequence.lock[i].track==t) p->sequence.lock[i].track=255;
+            for (unsigned section=1;section<NUM_SECTIONS;++section) {
+                memset(p->sections.step[section-1][t],0,sizeof p->sections.step[section-1][t]);
+                if (!groove_pad_count(t))
+                    for (unsigned step=0;step<GROOVE_STEPS;++step)
+                        p->sections.step[section-1][t][step].note=60;
+                for (unsigned i=0;i<GROOVE_LOCKS;++i)
+                    if (p->sections.lock[section-1][i].track==t)
+                        p->sections.lock[section-1][i].track=255;
+            }
         }
         v->data[209] = tracks[t].sends[0] | (tracks[t].sends[1] << 4);
         p->arp[t][0] = arpeggio[t].rate | (arpeggio[t].mode << 2) |
@@ -1981,10 +1992,6 @@ __attribute__((cold, minsize)) int groove_timbre_apply(unsigned track, const str
         sources[track] = next;
     }
     track_preset_apply(track, v);
-    if (track_roles[track] == GROOVE_TRACK_NORMAL) {
-        groove_sequence_replace(track, 0, p->step[track], 64);
-        groove_sequence_options_set(&p->sequence);
-    }
     groove_sequence_source_changed(track);
     stereo_refresh();
     edit_snapshot.track = ~0U;

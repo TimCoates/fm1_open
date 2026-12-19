@@ -541,17 +541,18 @@
     return Uint8Array.from([240,67,channel,0,1,27,...voice,(-sum)&127,247]);
   }
   function projectVersion(payload) {
-    check(payload instanceof Uint8Array&&[4048,4064,4264].includes(payload.length),'Invalid project length');
-    const version=payload.length===4048?3:4;
-    if(payload.length===4264){
-      const block=payload.subarray(4064),view=new DataView(block.buffer,block.byteOffset,block.byteLength);
+    check(payload instanceof Uint8Array&&[4048,4064,4248,4264,6330,6530].includes(payload.length),'Invalid project length');
+    const version=payload.length>=6330?5:payload.length===4048||payload.length===4248?3:4;
+    if(payload.length===4248||payload.length===4264||payload.length===6530){
+      const offset=payload.length===4248?4048:payload.length===4264?4064:6330;
+      const block=payload.subarray(offset),view=new DataView(block.buffer,block.byteOffset,block.byteLength);
       check(view.getUint32(0,true)===0x54314d46&&view.getUint32(196,true)===crc32(block.subarray(0,196))&&
         !block.subarray(4,196).includes(128),'Invalid project tuning data');
     }
-    check(payload[3852]===version,'Invalid project backup format');return version;
+    check(payload[3852]===(version===3?3:4),'Invalid project backup format');return version;
   }
   function upgradeProject(payload) {
-    if(projectVersion(payload)===4)return payload;
+    if(projectVersion(payload)!==3)return payload;
     const result=new Uint8Array(4064);result.set(payload);result[3852]=4;
     for(let t=0;t<8;t++)result[4048+t*2]=66;
     return result;
@@ -563,15 +564,21 @@
     view.setUint32(8,payload.length,true);view.setUint32(12,crc32(payload),true);file.set(payload,16);return file;
   }
   function tunedProject(payload) {
-    payload=upgradeProject(payload);
-    if(payload.length===4264)return payload;
-    const data=new Uint8Array(4264),view=new DataView(data.buffer);data.set(payload);
-    view.setUint32(4064,0x54314d46,true);view.setUint32(4260,crc32(data.subarray(4064,4260)),true);
+    const version=projectVersion(payload);
+    if(payload.length===6530||payload.length===4248||payload.length===4264)return payload;
+    if(version===3)payload=upgradeProject(payload);
+    if(payload.length===6330){
+      const data=new Uint8Array(6530),view=new DataView(data.buffer);data.set(payload);
+      view.setUint32(6330,0x54314d46,true);view.setUint32(6526,crc32(data.subarray(6330,6526)),true);
+      return data;
+    }
+    const offset=payload.length,data=new Uint8Array(offset+200),view=new DataView(data.buffer);data.set(payload);
+    view.setUint32(offset,0x54314d46,true);view.setUint32(offset+196,crc32(data.subarray(offset,offset+196)),true);
     return data;
   }
   function readProjectFile(file) {
-    check(file instanceof Uint8Array&&[4064,4080,4280].includes(file.length),'Invalid project backup length');
-    check(ascii(file.slice(0,4))==='FM1P'&&[3,4].includes(file[4])&&file[5]===0&&file[6]===0&&file[7]===0,'Invalid project backup format');
+    check(file instanceof Uint8Array&&[4064,4080,4264,4280,6346,6546].includes(file.length),'Invalid project backup length');
+    check(ascii(file.slice(0,4))==='FM1P'&&[3,4,5].includes(file[4])&&file[5]===0&&file[6]===0&&file[7]===0,'Invalid project backup format');
     const payload=file.slice(16),view=new DataView(file.buffer,file.byteOffset,file.byteLength);
     check(file[4]===projectVersion(payload)&&view.getUint32(8,true)===payload.length&&view.getUint32(12,true)===crc32(payload),'Project backup verification failed');
     return payload;
@@ -593,25 +600,27 @@
       await this.disconnect();signal?.throwIfAborted();const found=pairs(this.access);
       check(found.length===1,found.length?'Connect only one FM1':'No FM1 USB MIDI device with project-library support was found');
       const {input,output}=found[0];
-      try {await portOperation(input,'open',signal);await portOperation(output,'open',signal);this.link=new Link(input,output,demoParse,signal);const info=await this.query(0);check(info.length===14&&info[1]===16&&((info[0]===3&&le(info,3,2)===4048)||(info[0]===4&&le(info,3,2)===4064)),'The current firmware does not support this project library');this.projectBytes=le(info,3,2);await this.extensions();return info;}
+      try {await portOperation(input,'open',signal);await portOperation(output,'open',signal);this.link=new Link(input,output,demoParse,signal);const info=await this.query(0);check(info.length===14&&((info[0]===3&&info[1]===16&&le(info,3,2)===4048)||(info[0]===4&&info[1]===16&&le(info,3,2)===4064)||(info[0]===5&&info[1]===8&&le(info,3,2)===6330)),'The current firmware does not support this project library');this.projectBytes=le(info,3,2);await this.extensions();return info;}
       catch(e){if(this.link)await this.disconnect().catch(()=>{});else await closePorts(input,output).catch(()=>{});throw e;}
     }
     async disconnect(){if(this.link)await this.link.close();this.link=null;this.projectBytes=0;this.tuningBytes=0;}
     async extensions(){
-      this.tuningBytes=0;this.programs=16;this.sampleCapacity=462848;this.trackRoles=false;this.bankAvailable=false;this.extendedDelay=false;
+      this.tuningBytes=0;this.programs=16;this.sampleCapacity=458752;this.trackRoles=false;this.bankAvailable=false;this.extendedDelay=false;
       try {
         const info=await this.query(21);
-        check(info.length===7&&(info[0]&~1)===0&&le(info,1,2)===4264&&le(info,3,4)===462848,'Invalid device file length');
-        if(info[0]&1)this.tuningBytes=4264;
+        check(info.length===7&&(info[0]&~1)===0&&le(info,1,2)===6530&&le(info,3,4)===458752,'Invalid device file length');
+        if(info[0]&1)this.tuningBytes=6530;
       } catch(error){if(error.deviceCode!==71)throw error;}
       try {
         const info=await this.query(22);
-        check(info.length===9&&info[0]===1&&info[1]===128&&info[2]===4&&info[3]<=1&&le(info,4,4)===446464&&(info[8]&~3)===0,'Invalid device extension capability response');
-        this.programs=128;this.sampleCapacity=446464;this.bankAvailable=!!info[3];this.trackRoles=!!(info[8]&1);this.extendedDelay=!!(info[8]&2);
+        check(info.length===9&&info[0]===1&&info[1]===128&&info[2]===4&&info[3]<=1&&le(info,4,4)===442368&&(info[8]&~3)===0,'Invalid device extension capability response');
+        this.programs=128;this.sampleCapacity=442368;this.bankAvailable=!!info[3];this.trackRoles=!!(info[8]&1);this.extendedDelay=!!(info[8]&2);
       } catch(error){if(error.deviceCode!==71)throw error;}
     }
     projectPayload(bytes){
-      projectVersion(bytes);
+      const version=projectVersion(bytes);
+      if(version===5&&this.projectBytes!==6330)
+        fail('Update firmware to preserve both sections and chain data');
       if((this.programs||16)<128){
         let copied=false;
         for(let t=0;t<8;t++){const at=2048+t*223;if(bytes[at]===0&&bytes[at+2]>=16){if(!copied){bytes=bytes.slice();copied=true;}bytes[at+2]=0;bytes[at+3]=1;}}
@@ -619,9 +628,15 @@
       }
       check(this.extendedDelay||bytes[3849]<=127,'Before writing to older firmware, set delay to a supported FREE time of at most about 353 ms');
       if(this.tuningBytes)return tunedProject(bytes);
-      if(bytes.length===4264){
+      if(bytes.length===6530){
+        check(bytes.subarray(6334,6526).every(value=>value===0),'Update the device firmware before writing a project with tuning settings');
+        bytes=bytes.slice(0,6330);
+      } else if(bytes.length===4264){
         check(bytes.subarray(4068,4260).every(value=>value===0),'Update the device firmware before writing a project with tuning settings');
         bytes=bytes.slice(0,4064);
+      } else if(bytes.length===4248) {
+        check(bytes.subarray(4052,4244).every(value=>value===0),'Update the device firmware before writing a project with tuning settings');
+        bytes=bytes.slice(0,4048);
       }
       check(this.projectBytes!==4048||bytes.length===4048,'Update the device firmware before writing a project with ARP settings');
       return this.projectBytes===4064?upgradeProject(bytes):bytes;
@@ -648,13 +663,13 @@
     }
     async download(kind,target=0) {
       if(kind===0&&this.tuningBytes)kind=3;
-      const head=await this.query(1,[kind,target]),size=le(head,0,2);check(head.length===2&&(kind?size===(kind===4?4096:kind===3?4264:kind===2?223:156):[4048,4064].includes(size)),'Invalid device file length');
+      const head=await this.query(1,[kind,target]),size=le(head,0,2);check(head.length===2&&(kind?size===(kind===4?4096:kind===3?6530:kind===2?223:156):[4048,4064,6330].includes(size)),'Invalid device file length');
       const bytes=new Uint8Array(size);
       try {for(let at=0;at<size;at+=64){const n=Math.min(64,size-at),part=await this.query(2,[at&255,at>>8,n]);check(part.length===n,'Incomplete file chunk');bytes.set(part,at);}return bytes;}
       finally {if(this.link&&!this.link.lost)await this.query(6).catch(()=>{});}
     }
     async saveProject(slot,bytes) {
-      check(Number.isInteger(slot)&&slot>=0&&slot<16,'Choose a device project slot');
+      check(Number.isInteger(slot)&&slot>=0&&slot<8,'Choose a device project slot');
       if(bytes){bytes=this.projectPayload(bytes);await this.upload(0,0,bytes);}
       const expected=await this.download(0);
       check(!bytes||(bytes.length===expected.length&&bytes.every((value,i)=>value===expected[i])),
@@ -670,13 +685,13 @@
     }
     async samplesRead(progress=()=>{},signal) {
       const info=await this.query(11);check(info.length===9&&info[0]===2,'The device sample bank is not ready. Restore it with the built-in bank');
-      const size=le(info,1,4);check(size>=512&&size<=466944,'Invalid sample bank length');
+      const size=le(info,1,4);check(size>=512&&size<=462848,'Invalid sample bank length');
       const data=new Uint8Array(size);
       for(let at=0;at<size;at+=64){check(!signal?.aborted,'Sample read-back cancelled; the write has not been verified');const n=Math.min(64,size-at),p=await this.query(15,[at&255,(at>>>8)&255,(at>>>16)&255,at>>>24,n]);check(p.length===n,'Incomplete sample chunk');data.set(p,at);progress((at+n)/size);}
       return data;
     }
     async samplesWrite(data,progress=()=>{},signal) {
-      check(data instanceof Uint8Array&&data.length>=512&&data.length<=(this.sampleCapacity||462848),'Invalid sample bank length');
+      check(data instanceof Uint8Array&&data.length>=512&&data.length<=(this.sampleCapacity||442368),'Invalid sample bank length');
       // Validate before erasing the device; every caller uses the same bank format.
       globalThis.FM1Samples.read(data);
       const info=await this.query(11);globalThis.FM1Samples.status(info);
@@ -714,7 +729,7 @@
       else if(kind===4){check(this.programs===128,'Update the firmware to use the 128-voice library');bankFile(bytes);}
       else {
         bytes=this.projectPayload(bytes);
-        if(bytes.length===4264)kind=3;
+        if(bytes.length===6530)kind=3;
       }
       await this.query(3,[kind,target,bytes.length&255,bytes.length>>8]);
       try {

@@ -16,7 +16,10 @@
 #define EXPORT(name)
 #endif
 
-enum { FLASH_BYTES = GROOVE_FLASH_BYTES, MIDI_QUEUE = 64, STATE_BYTES = 225 };
+enum { FLASH_BYTES = GROOVE_FLASH_BYTES, MIDI_QUEUE = 64, SECTION_STATE_OFFSET = 225,
+       SECTION_STATE_BYTES = 7, CHAIN_STATE_OFFSET = SECTION_STATE_OFFSET +
+           GROOVE_TRACKS * SECTION_STATE_BYTES,
+       STATE_BYTES = CHAIN_STATE_OFFSET + GROOVE_TRACKS * GROOVE_CHAIN_SLOTS };
 static struct fm1_controls controls;
 static uint16_t pixels[240 * 240];
 static uint8_t leds[41], flash[FLASH_BYTES], state[STATE_BYTES];
@@ -32,6 +35,7 @@ static int16_t *sample_input;
 static uint8_t *sample_encoded;
 static unsigned sample_frames, sample_bytes;
 extern void groove_screen_snapshot(uint8_t state[8]);
+extern unsigned groove_screen_follows_playback(void);
 extern int groove_screen_open(unsigned target);
 extern int groove_screen_preset(unsigned slot);
 extern unsigned groove_screen_preset_position(void);
@@ -43,6 +47,59 @@ void fm1_engine_stats_read(struct fm1_engine_stats *stats)
     if (!stats) return;
     memset(stats, 0, sizeof *stats);
     stats->submitted = stats->completed = (uint32_t)(frames / FM1_BLOCK_FRAMES);
+}
+EXPORT("sim_section_set") int sim_section_set(unsigned track, unsigned section)
+{
+    int r = groove_sequence_edit_section_set(track, section);
+    if (!r) fm1_web_control();
+    return r;
+}
+EXPORT("sim_section_copy") int sim_section_copy(unsigned track)
+{
+    unsigned source = groove_sequence_edit_section(track);
+    int r = groove_sequence_section_copy(track, source, (source + 1U) % NUM_SECTIONS);
+    if (!r) fm1_web_control();
+    return r;
+}
+EXPORT("sim_chain_slot_set") int sim_chain_slot_set(unsigned track, unsigned slot,
+                                                   unsigned section)
+{
+    unsigned count = groove_sequence_chain_count(track);
+    if (track >= GROOVE_TRACKS || slot >= count || section >= NUM_SECTIONS)
+        return -1;
+    uint8_t slots[GROOVE_CHAIN_SLOTS];
+    for (unsigned i = 0; i < count; ++i)
+        slots[i] = (uint8_t)groove_sequence_chain_slot(track, i);
+    slots[slot] = (uint8_t)section;
+    int r = groove_sequence_chain_set(track, slots, count,
+                                      groove_sequence_chain_mode(track));
+    if (!r) fm1_web_control();
+    return r;
+}
+EXPORT("sim_chain_mode_set") int sim_chain_mode_set(unsigned track, unsigned mode)
+{
+    unsigned count = groove_sequence_chain_count(track);
+    if (track >= GROOVE_TRACKS || !count || mode > GROOVE_CHAIN_HOLD_LAST)
+        return -1;
+    uint8_t slots[GROOVE_CHAIN_SLOTS];
+    for (unsigned i = 0; i < count; ++i)
+        slots[i] = (uint8_t)groove_sequence_chain_slot(track, i);
+    int r = groove_sequence_chain_set(track, slots, count, mode);
+    if (!r) fm1_web_control();
+    return r;
+}
+EXPORT("sim_chain_insert") int sim_chain_insert(unsigned track, unsigned slot,
+                                                unsigned section)
+{
+    int r = groove_sequence_chain_insert(track, slot, section);
+    if (!r) fm1_web_control();
+    return r;
+}
+EXPORT("sim_chain_remove") int sim_chain_remove(unsigned track, unsigned slot)
+{
+    int r = groove_sequence_chain_remove(track, slot);
+    if (!r) fm1_web_control();
+    return r;
 }
 void fm1_control_request(void) {}
 void fm1_audio_stats_read(struct fm1_audio_stats *stats)
@@ -375,8 +432,24 @@ EXPORT("sim_state") const uint8_t *sim_state(void)
         state[at + 8] = v.clock_mode; state[at + 9] = v.clock_state;
         state[at + 10] = (uint8_t)v.tempo; state[at + 11] = (uint8_t)(v.tempo >> 8);
         memcpy(state + at + 12, &v.active_steps, 8);
-        state[209 + t] = v.sequence_length;
-        state[217 + t] = v.next_length;
+        state[209 + t] = v.next_length;
+        state[217 + t] = v.sequence_length;
+        unsigned section_at = SECTION_STATE_OFFSET + t * SECTION_STATE_BYTES;
+        state[section_at] = v.edit_section;
+        state[section_at + 1] = v.active_section;
+        state[section_at + 2] = v.next_section;
+        state[section_at + 3] = v.chain_length;
+        state[section_at + 4] = v.chain_mode;
+        state[section_at + 5] = v.chain_position;
+        unsigned follows_playback = groove_screen_follows_playback() && v.playing;
+        unsigned display_section = follows_playback ? v.active_section : v.edit_section;
+        uint64_t display_steps;
+        groove_sequence_section_view(t, display_section, 0, NULL, &display_steps);
+        memcpy(state + at + 12, &display_steps, sizeof display_steps);
+        state[section_at + 6] = (uint8_t)follows_playback;
+        for (unsigned slot = 0; slot < GROOVE_CHAIN_SLOTS; ++slot)
+            state[CHAIN_STATE_OFFSET + t * GROOVE_CHAIN_SLOTS + slot] =
+                (uint8_t)groove_sequence_chain_slot(t, slot);
     }
     memcpy(state + 168, leds, sizeof leds); return state;
 }

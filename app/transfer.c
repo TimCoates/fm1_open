@@ -66,8 +66,12 @@ static int transfer_begin(unsigned kind, unsigned target, unsigned size, unsigne
 {
     if (kind > 4 || (kind == 4 && (target >= 4 || size != 4096)) || (kind == 1 && (target >= GROOVE_TRACKS || size != 156)) ||
         (kind == 2 && (target >= GROOVE_TRACKS || size != sizeof(struct groove_preset))) ||
-        (!kind && (target || (size != GROOVE_PROJECT_BYTES && size != GROOVE_PROJECT_LEGACY_BYTES &&
-                              (!writing || size != GROOVE_PROJECT_TUNED_BYTES)))) ||
+        (!kind && (target || (size != GROOVE_PROJECT_BYTES &&
+                              size != GROOVE_PROJECT_BASE_BYTES &&
+                              size != GROOVE_PROJECT_LEGACY_BYTES &&
+                              (!writing || (size != GROOVE_PROJECT_TUNED_BYTES &&
+                                            size != GROOVE_PROJECT_BASE_TUNED_BYTES &&
+                                            size != GROOVE_PROJECT_LEGACY_TUNED_BYTES))))) ||
         (kind == 3 && (target || size != GROOVE_PROJECT_TUNED_BYTES)))
         return GROOVE_PROJECT_INVALID;
     if (transfer && transfer_size == size) {
@@ -154,7 +158,7 @@ static int command(unsigned cmd, const uint8_t *data, unsigned n, uint8_t *out, 
     }
     if (cmd == 16 && !n) { groove_samples_cancel(); return 0; }
     if (cmd == 0 && !n) {
-        out[0] = 4;
+        out[0] = 5;
         out[1] = GROOVE_PROJECT_SLOTS;
         out[2] = (uint8_t)groove_project_slot();
         out[3] = GROOVE_PROJECT_BYTES & 255;

@@ -159,22 +159,41 @@ static uint8_t midi_active[8];
 static unsigned track, cursor, selected_note = 60, drum, writing, page, fm_group, op;
 static unsigned music_page, subpage_return, project_return, rec_before_press, effects_page;
 static unsigned seq_page, arp_page;
-static const char *const seq_pages[] = {"1/8 BASIC", "2/8 STEP DETAILS", "3/8 RHYTHM/REC", "4/8 LOCKS", "5/8 SYNC / LOOP", "6/8 MIDI TRACK", "7/8 MIDI ROUTING", "8/8 TRACK ROLE"};
+static const char *const seq_pages[] = {"1/9 BASIC", "2/9 STEP DETAILS", "3/9 RHYTHM/REC", "4/9 LOCKS", "5/9 SYNC / LOOP", "6/9 MIDI TRACK", "7/9 MIDI ROUTING", "8/9 TRACK ROLE", "9/9 SECTION / CHAIN"};
 static unsigned rec_down, rec_used;
 static uint32_t rec_ms;
 static int octave;
 static uint8_t mix_pending;
 static uint8_t mix_target[GROOVE_TRACKS];
 static uint8_t mix_last_step;
+static uint8_t chain_cursor[GROOVE_TRACKS];
 /* The editor cursor and the visible playback page are independent. Manual
  * paging/editing pins the view; SEQ resumes follow without moving the cursor. */
 static unsigned step_follow = 1, transport_seen;
 static const char *notice;
 static uint32_t notice_until;
 static char master_notice[24];
+static uint8_t frame_display_section[GROOVE_TRACKS], frame_display_length[GROOVE_TRACKS],
+    frame_display_follow[GROOVE_TRACKS];
+static uint64_t frame_display_steps[GROOVE_TRACKS];
+static unsigned display_follows_playback(const struct groove_view *v)
+{
+    return step_follow && v->playing;
+}
+static unsigned display_section(const struct groove_view *v)
+{
+    return display_follows_playback(v) ? v->active_section : v->edit_section;
+}
+static unsigned display_length(const struct groove_view *v)
+{
+    return display_follows_playback(v) ? v->sequence_length : v->next_length;
+}
 static unsigned step_first(const struct groove_view *v)
 {
-    return ((step_follow && v->playing ? v->play_step : cursor) % v->sequence_length) & ~15U;
+    unsigned follows_playback = display_follows_playback(v);
+    unsigned length = display_length(v);
+    unsigned position = follows_playback ? v->play_step : cursor;
+    return (position % length) & ~15U;
 }
 static uint8_t operator_page[GROOVE_TRACKS][8], operator_selected[GROOVE_TRACKS],
     lfo_page[GROOVE_TRACKS];
@@ -260,10 +279,12 @@ static __attribute__((noinline)) int clamp(int value, int low, int high)
 }
 static void move_step(const struct groove_view *view, int delta, int pages)
 {
-    if (step_follow && view->playing) cursor = view->play_step;
+    if (step_follow && view->playing &&
+        view->active_section == view->edit_section)
+        cursor = view->play_step;
     if (pages) cursor = (unsigned)clamp((int)(cursor / 16) + pages, 0,
-        (int)view->sequence_length / 16 - 1) * 16 + (cursor & 15U);
-    cursor = (unsigned)clamp((int)cursor + delta, 0, (int)view->sequence_length - 1);
+        (int)view->next_length / 16 - 1) * 16 + (cursor & 15U);
+    cursor = (unsigned)clamp((int)cursor + delta, 0, (int)view->next_length - 1);
     step_follow = 0;
 }
 static unsigned navigation_mode(void)
@@ -502,7 +523,7 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
     unsigned first = step_first(&v[track]);
     char project_name[13]; groove_project_name(project_name);
     uint32_t title = signature(first / 16 | (step_follow << 3) | (cursor << 4) |
-        ((unsigned)v[track].sequence_length << 10), project_name, 12);
+        ((unsigned)display_length(&v[track]) << 10), project_name, 12);
     if (title != cache->title_cache) {
         cache->title_cache = title;
         paint_fill(0, 32, 240, 13, BACK);
@@ -511,7 +532,9 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
         text(146, 35, step_follow ? "PAGE" : "STEP", 1, DIM, BACK);
         number(178, 35, step_follow ? first + 1 : cursor + 1, 2, 1, TEXT, BACK);
         text(190, 35, step_follow ? "-" : "/", 1, DIM, BACK);
-        number(196, 35, step_follow ? first + 16 : v[track].sequence_length, 2, 1, TEXT, BACK);
+        number(196, 35, display_follows_playback(&v[track])
+                   ? first + 16 : v[track].next_length,
+               2, 1, TEXT, BACK);
     }
     static const char *const chip_names[] = {"PSG YM", "PSG AY", "PSG NOIS", "PSG MIX"};
     for (unsigned t = 0; t < 8; ++t) {
@@ -552,10 +575,12 @@ static __attribute__((noinline)) void overview(const struct groove_view v[8])
         }
         for (unsigned i = 0; i < 16; ++i) {
             unsigned step = first + i;
-            unsigned enabled = step < v[t].sequence_length;
+            unsigned enabled = step < frame_display_length[t];
             unsigned on = enabled && (unsigned)((v[t].active_steps >> step) & 1U);
-            unsigned head = v[t].playing && v[t].play_step == step;
-            unsigned selected = enabled && t == track && step == cursor;
+            unsigned head = frame_display_follow[t] && v[t].play_step == step;
+            unsigned selected = enabled && t == track &&
+                                frame_display_section[t] == v[t].edit_section &&
+                                step == cursor;
             uint32_t sig = on | (head << 1) | (selected << 2) | ((uint32_t)v[t].audible << 3) | (enabled << 4);
             if (sig == cache->cell_cache[t][i])
                 continue;
@@ -613,12 +638,18 @@ static void sequence_length_adjust(int delta)
     groove_sequence_length_set(track, length);
     cursor %= groove_sequence_length(track);
 }
+static const char *section_name(unsigned section)
+{
+    return section == 0 ? "A" : "B";
+}
 static __attribute__((noinline)) void steps(const struct groove_view *v)
 {
     if (paint_rendering && (paint_top >= 184 || paint_top + PAINT_ROWS <= 32)) return;
     unsigned first = step_first(v);
     uint32_t title = track | (drum << 3) | (first << 7) | (writing << 13) |
-        ((uint32_t)v->sequence_length << 14) | ((uint32_t)v->next_length << 21);
+    ((uint32_t)display_length(v) << 14) | ((uint32_t)v->next_length << 21) |
+        ((uint32_t)v->edit_section << 28) | ((uint32_t)v->active_section << 29) |
+        ((uint32_t)v->next_section << 30);
     if (title != cache->title_cache) {
         cache->title_cache = title;
         paint_fill(0, 32, 240, 34, BACK);
@@ -631,31 +662,39 @@ static __attribute__((noinline)) void steps(const struct groove_view *v)
              : groove_source_type(track) == GROOVE_PLUCK ? "PLUCK STEPS"
                                                          : "DX7 STEPS",
              1, TEXT, BACK);
-        unsigned pending = v->sequence_length != v->next_length;
-        text(174, 35, pending ? "NEXT" : "LEN ", 1, pending ? AMBER : DIM, BACK);
-        number(204, 35, v->next_length, 2, 1, pending ? AMBER : colors[track], BACK);
+        unsigned pending = v->active_section != v->next_section;
+        char sections[] = "E:A P:B>N:A";
+        sections[2] = (char)('A' + v->edit_section);
+        sections[6] = (char)('A' + v->active_section);
+        sections[10] = (char)('A' + v->next_section);
+        text(108, 35, sections, 1, pending ? AMBER : GREEN, BACK);
+        number(204, 35, display_length(v), 2, 1, colors[track], BACK);
         for (unsigned p = 0; p < 4; ++p) {
-            uint16_t bg = p == first / 16 ? colors[track] : p * 16 < v->sequence_length ? PANEL : BACK;
+            uint16_t bg = p == first / 16 ? colors[track] : p * 16 < display_length(v) ? PANEL : BACK;
             paint_fill(8 + p * 57, 50, 53, 14, bg);
             number(19 + p * 57, 54, p * 16 + 1, 2, 1, p == first / 16 ? BACK : DIM, bg);
             text(31 + p * 57, 54, "-", 1, p == first / 16 ? BACK : DIM, bg);
             number(37 + p * 57, 54, p * 16 + 16, 2, 1, p == first / 16 ? BACK : DIM, bg);
         }
     }
-    uint64_t lane = groove_pad_count(track) != 0 ? groove_drum_steps(track, drum) : v->active_steps;
+    uint64_t lane = groove_pad_count(track) != 0
+        ? groove_drum_section_steps(track, display_section(v), drum)
+        : frame_display_steps[track];
     for (unsigned i = 0; i < 16; ++i) {
         unsigned step = first + i;
         unsigned x = 8 + (i % 4) * 57, y = 72 + (i / 4) * 29;
         if (paint_rendering && (y >= paint_top + PAINT_ROWS || y + 25 <= paint_top)) continue;
-        unsigned on = (unsigned)((lane >> step) & 1U), head = v->playing && v->play_step == step;
-        uint32_t sig = step | (on << 6) | (head << 7) | ((step == cursor) << 8) |
+        unsigned on = (unsigned)((lane >> step) & 1U);
+        unsigned head = frame_display_follow[track] && v->play_step == step;
+        unsigned selected = display_section(v) == v->edit_section && step == cursor;
+        uint32_t sig = step | (on << 6) | (head << 7) | (selected << 8) |
                        ((uint32_t)frame_step_notes[i] << 9) | (track << 16) | (drum << 19);
         if (sig == cache->tile_cache[i])
             continue;
         cache->tile_cache[i] = sig;
         uint16_t bg = on ? colors[track] : PANEL, fg = on ? BACK : TEXT;
         paint_fill(x, y, 53, 25, bg);
-        if (step == cursor)
+        if (selected)
             frame(x, y, 53, 25, TEXT);
         if (head)
             paint_fill(x, y, 53, 3, GREEN);
@@ -1230,11 +1269,14 @@ static void leds(const struct groove_view *v, unsigned visible)
     unsigned first = step_first(v), blink = (frame_time / 250U) & 1U;
     if (visible == STEPS && !writing) {
         uint64_t lane =
-            groove_pad_count(track) != 0 ? groove_drum_steps(track, drum) : v->active_steps;
+            groove_pad_count(track) != 0
+                ? groove_drum_section_steps(track, frame_display_section[track], drum)
+                : frame_display_steps[track];
         for (unsigned i = 0; i < 16; ++i)
             if ((lane >> (first + i)) & 1U)
                 bits |= 1U << white_keys[i];
-        if (v->playing && (v->play_step & ~15U) == first)
+        if (frame_display_follow[track] &&
+            (v->play_step & ~15U) == first)
             bits ^= 1U << white_keys[v->play_step & 15U];
     } else if (visible == PRESET_BROWSER) {
         bits = 1U << white_keys[preset_slot];
@@ -1268,8 +1310,9 @@ static void leds(const struct groove_view *v, unsigned visible)
             fm1_led_set(key + 14, (bits >> key) & 1U);
     led_cache = bits;
     unsigned step_pages = visible == STEPS || visible == ACTIONS;
+    unsigned visible_length = visible == STEPS ? frame_display_length[track] : v->next_length;
     bits = ((step_pages ? first > 0 : octave < 0) << OCT_DOWN)
-        | ((step_pages ? first + 16 < v->sequence_length : octave > 0) << OCT_UP)
+        | ((step_pages ? first + 16 < visible_length : octave > 0) << OCT_UP)
         | ((visible == OVERVIEW) << HOME) | ((visible == EFFECTS) << FX)
         | ((groove_arp_enabled(track) != 0) << ARP)
         | ((visible == FM_EDIT && (fm_group == 4 || fm_group == 5)) << SCL)
@@ -1491,7 +1534,19 @@ static void draw_page_body(const struct fm1_ble_status *ble)
             if (!col) strcpy(value,roles[groove_track_role(track)]);
             else if (col == 1) decimal(value,groove_midi_input_channel(track)+1,1);
             else value[0] = 0;
-        } else if (visible == STEPS && seq_page >= 5) {
+        } else if (visible == STEPS && seq_page == 8) {
+            static const char *const modes[] = {"SINGLE", "LOOP", "HOLD"};
+            unsigned count = groove_sequence_chain_count(track);
+            if (!count) count = 1;
+            chain_cursor[track] %= count;
+            unsigned chained = groove_sequence_chain_slot(track, chain_cursor[track]);
+            label = col == 0 ? "EDIT" : col == 1 ? "CHAIN SLOT"
+                    : col == 2 ? "SLOT SECTION" : "CHAIN MODE";
+            if (!col) strcpy(value, section_name(v->edit_section));
+            else if (col == 1) decimal(value, chain_cursor[track] + 1U, 1);
+            else if (col == 2) strcpy(value, section_name(chained < NUM_SECTIONS ? chained : 0));
+            else strcpy(value, modes[v->chain_mode]);
+        } else if (visible == STEPS && seq_page >= 5 && seq_page <= 6) {
             static const uint8_t parameters[2][4] = {{0,1,2,4},{3,5,7,8}};
             static const char *const labels[2][4] = {{"SEQ/ARP", "OUT CH", "OUT PORT", "KEY OUT"}, {"LOCAL", "CLK OUT", "THRU IN", "THRU OUT"}};
             static const char *const modes[] = {"LOCAL", "BOTH", "MIDI"};
@@ -1586,6 +1641,8 @@ static void draw_page_body(const struct fm1_ble_status *ble)
                        : visible == OVERVIEW && (previous_buttons & BUTTON(HOME))
                            ? "PRESETS SOURCE  EDIT PARAMETERS"
                        : visible == OVERVIEW ? "PRESETS PRESET  ALGO ENGINE"
+                       : visible == STEPS && seq_page == 8
+                           ? "K1 EDIT  K2 SLOT  K3 SECTION  K4 MODE  SAVE COPY"
                        : visible == STEPS    ? "PRESETS STEP  OCT PAGE  HOLD SEQ MORE"
                        : visible == MIX      ? "KEYS MUTE/SOLO  GLO / HOME BACK"
                        : visible == FM_EDIT  ? "BLACK OP  SELECT PAGE  EDIT BACK"
@@ -1637,14 +1694,22 @@ static void draw(const struct fm1_ble_status *ble)
         for (unsigned i = 0; i < ble->count && i < FM1_BLE_MAX_DEVICES; ++i)
             fm1_ble_get_device(i, &frame_devices[i]);
     }
-    for (unsigned t = 0; t < GROOVE_TRACKS; ++t)
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
         groove_get_view(t, cursor, &frame_views[t]);
+        frame_display_follow[t] = (uint8_t)display_follows_playback(&frame_views[t]);
+        frame_display_section[t] = (uint8_t)display_section(&frame_views[t]);
+        frame_display_length[t] = (uint8_t)display_length(&frame_views[t]);
+        groove_sequence_section_view(t, frame_display_section[t], 0, NULL,
+                                     &frame_display_steps[t]);
+        frame_views[t].active_steps = frame_display_steps[t];
+    }
     if (visible == STEPS) {
         unsigned first = step_first(&frame_views[track]);
         for (unsigned i = 0; i < 16; ++i) {
-            struct groove_view cell = {0};
-            groove_get_view(track, first + i, &cell);
-            frame_step_notes[i] = cell.step.note;
+            struct groove_step cell = {0};
+            groove_sequence_section_view(track, frame_display_section[track], first + i,
+                                         &cell, NULL);
+            frame_step_notes[i] = cell.note;
         }
     }
     if (visible == EFFECTS) {
@@ -2050,6 +2115,16 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
     }
     if (page != STEPS && page != ACTIONS)
         octave = clamp(octave + !!(pressed & BUTTON(OCT_UP)) - !!(pressed & BUTTON(OCT_DOWN)), -2, 2);
+    if ((pressed & BUTTON(SAVE)) && page == STEPS && seq_page == 8) {
+        unsigned source = groove_sequence_edit_section(track);
+        unsigned destination = (source + 1U) % NUM_SECTIONS;
+        int r = groove_sequence_section_copy(track, source, destination);
+        notice = r == -2 ? "LOCK TABLE FULL - SECTION NOT COPIED"
+                         : r ? "SECTION COPY FAILED"
+                             : source == 0 ? "SECTION A COPIED TO B" : "SECTION B COPIED TO A";
+        notice_until = now + 2000U;
+        goto controls_done;
+    }
     if ((pressed & BUTTON(SAVE)) && page != PROJECT && page != BLE &&
         page != SOURCE && page != ACTIONS) {
         project_return = page; page = PROJECT; project_result = 0;
@@ -2292,9 +2367,10 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                 }
                 int oct_delta = (int)((pressed >> OCT_UP) & 1U) - (int)((pressed >> OCT_DOWN) & 1U);
                 if (page == STEPS) {
-                    unsigned next = (unsigned)clamp((int)seq_page + controls->encoders[1], 0, 7);
+                    unsigned next = (unsigned)clamp((int)seq_page + controls->encoders[1], 0, 8);
                     struct groove_view v = {0}; groove_get_view(track, cursor, &v);
-                    int move = controls->encoders[6] + (!next ? controls->encoders[3] : 0);
+                    int move = seq_page == 8 ? 0
+                        : controls->encoders[6] + (!next ? controls->encoders[3] : 0);
                     if (next != seq_page || move || oct_delta) {
                         move_step(&v, move, oct_delta);
                         if (move) writing = 0;
@@ -2320,7 +2396,58 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
                             notice=r ? "TRACK SETTING FAILED" : "TRACK SETTING - NOTES RELEASED";
                             notice_until=now+1500U;
                         }
-                    } else if (seq_page >= 5) {
+                    } else if (seq_page == 8) {
+                        int edit_delta = controls->encoders[2];
+                        if (edit_delta) {
+                            int section = (int)groove_sequence_edit_section(track) + edit_delta;
+                            section %= NUM_SECTIONS;
+                            if (section < 0) section += NUM_SECTIONS;
+                            groove_sequence_edit_section_set(track, (unsigned)section);
+                            cursor %= groove_sequence_length(track);
+                        }
+                        unsigned count = groove_sequence_chain_count(track);
+                        if (controls->encoders[3] && count) {
+                            chain_cursor[track] = (uint8_t)clamp(
+                                (int)chain_cursor[track] + controls->encoders[3], 0,
+                                (int)count - 1);
+                        }
+                        if (controls->encoders[4] && count) {
+                            uint8_t slots[GROOVE_CHAIN_SLOTS];
+                            for (unsigned i = 0; i < count; ++i)
+                                slots[i] = (uint8_t)groove_sequence_chain_slot(track, i);
+                            int section = (int)slots[chain_cursor[track]] +
+                                          controls->encoders[4];
+                            section %= NUM_SECTIONS;
+                            if (section < 0) section += NUM_SECTIONS;
+                            slots[chain_cursor[track]] = (uint8_t)section;
+                            groove_sequence_chain_set(track, slots, count,
+                                                      groove_sequence_chain_mode(track));
+                        }
+                        if (controls->encoders[5]) {
+                            unsigned mode = (unsigned)clamp(
+                                (int)groove_sequence_chain_mode(track) +
+                                    controls->encoders[5],
+                                GROOVE_CHAIN_SINGLE_LOOP, GROOVE_CHAIN_HOLD_LAST);
+                            uint8_t slots[GROOVE_CHAIN_SLOTS];
+                            for (unsigned i = 0; i < count; ++i)
+                                slots[i] = (uint8_t)groove_sequence_chain_slot(track, i);
+                            groove_sequence_chain_set(track, slots, count, mode);
+                        }
+                        if (controls->encoders[6]) {
+                            int r = controls->encoders[6] > 0
+                                ? groove_sequence_chain_insert(track,
+                                      chain_cursor[track] + 1U,
+                                      groove_sequence_edit_section(track))
+                                : groove_sequence_chain_remove(track,
+                                      chain_cursor[track]);
+                            count = groove_sequence_chain_count(track);
+                            if (count)
+                                chain_cursor[track] = (uint8_t)clamp(
+                                    chain_cursor[track], 0, (int)count - 1);
+                            notice = r ? "CHAIN CHANGE UNAVAILABLE" : "CHAIN UPDATED";
+                            notice_until = now + 1500U;
+                        }
+                    } else if (seq_page >= 5 && seq_page <= 6) {
                         static const uint8_t parameters[2][4] = {{0,1,2,4},{3,5,7,8}};
                         for (unsigned i = 0; i < 4; ++i) if (controls->encoders[2+i]) {
                             groove_settings_midi(track,parameters[seq_page-5][i],controls->encoders[2+i]);
@@ -2644,7 +2771,7 @@ void groove_screen_control(void)
     struct groove_view transport = {0};
     groove_get_view(track, cursor, &transport);
     mix_transport_update(&transport);
-    cursor %= transport.sequence_length;
+    cursor %= transport.next_length;
     if (transport.playing && !transport_seen && !(page == STEPS && seq_page) && page != STEP_EDIT && page != ACTIONS) step_follow = 1;
     if (!transport.playing && transport_seen && step_follow && !writing)
         cursor = transport.play_step;
@@ -2891,7 +3018,7 @@ unsigned groove_screen_web_first(void)
 int groove_screen_web_step(unsigned step, unsigned toggle)
 {
     struct groove_view v; groove_get_view(track, cursor, &v);
-    if ((page != OVERVIEW && page != STEPS) || step >= v.sequence_length || toggle > 1) return -1;
+    if ((page != OVERVIEW && page != STEPS) || step >= v.next_length || toggle > 1) return -1;
     if (!release_keys()) return -1;
     blocked_keys |= previous_keys;
     writing = 0; step_follow = 0; cursor = step;
@@ -2902,6 +3029,7 @@ int groove_screen_web_step(unsigned step, unsigned toggle)
     cache->shown_page = ~0U;
     return 0;
 }
+unsigned groove_screen_follows_playback(void) { return step_follow; }
 /* Read-only panel state for the browser simulator. */
 void groove_screen_snapshot(uint8_t state[8])
 {

@@ -7,7 +7,7 @@
 enum { SAMPLE_DRUM_PADS = 8, SAMPLE_DRUM_VOICES = 24, SAMPLE_DRUM_PARAMS = 6 };
 /* All eight pads share this bank. A single sample may use every available
  * complete SEA5 block; there is no separate per-pad duration allocation. */
-enum { SAMPLE_DRUM_BANK_BYTES = 466944, SAMPLE_DRUM_BANK_HEADER = 512,
+enum { SAMPLE_DRUM_BANK_BYTES = 462848, SAMPLE_DRUM_BANK_HEADER = 512,
        SAMPLE_DRUM_CHUNK_FRAMES = 320, SAMPLE_DRUM_CHUNK_BYTES = 228,
        SAMPLE_DRUM_MAX_FRAMES = (SAMPLE_DRUM_BANK_BYTES - SAMPLE_DRUM_BANK_HEADER) /
                                SAMPLE_DRUM_CHUNK_BYTES * SAMPLE_DRUM_CHUNK_FRAMES };

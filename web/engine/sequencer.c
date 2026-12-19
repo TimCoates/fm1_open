@@ -2,9 +2,13 @@
 #include "internal.h"
 #include <string.h>
 
-static struct groove_step pattern[GROOVE_TRACKS][GROOVE_STEPS];
-static uint8_t lengths[GROOVE_TRACKS];
-static uint64_t active[GROOVE_TRACKS], drum_active[GROOVE_TRACKS][GROOVE_PADS];
+static struct groove_step pattern[NUM_SECTIONS][GROOVE_TRACKS][GROOVE_STEPS];
+static uint8_t lengths[NUM_SECTIONS][GROOVE_TRACKS];
+static uint64_t active[NUM_SECTIONS][GROOVE_TRACKS];
+static struct groove_parameter_lock section_locks[NUM_SECTIONS - 1][GROOVE_LOCKS];
+static uint8_t edit_section[GROOVE_TRACKS];
+static uint8_t chain_slots[GROOVE_TRACKS][GROOVE_CHAIN_SLOTS];
+static uint8_t chain_lengths[GROOVE_TRACKS], chain_modes[GROOVE_TRACKS];
 static unsigned tempo = 120, clock_mode;
 static struct {
     uint32_t last;
@@ -18,11 +22,13 @@ static struct clock_state {
     uint16_t measured_tempo, click;
     uint8_t playing, first, seen, lost, measured, tick, pulse, countdown;
     uint8_t next[GROOVE_TRACKS], current[GROOVE_TRACKS], length[GROOVE_TRACKS];
+    uint8_t section[GROOVE_TRACKS], chain_index[GROOVE_TRACKS], started[GROOVE_TRACKS];
     uint8_t tied[GROOVE_TRACKS], held[GROOVE_TRACKS][8];
 } sequence_clock, saved_clock;
 static struct {
     uint32_t word;
     uint8_t positions[GROOVE_TRACKS];
+    uint8_t sections[GROOVE_TRACKS], next_sections[GROOVE_TRACKS];
 } published;
 enum { PERIOD = FM1_SAMPLE_RATE * 60U };
 static const uint8_t common_chords[][8] = {
@@ -50,10 +56,60 @@ void groove_sequence_defaults(struct groove_sequence_options *o)
     memcpy(o->chord, common_chords, sizeof common_chords);
     memset(o->lock, 255, sizeof o->lock);
 }
+static struct groove_parameter_lock *locks_for_section(unsigned section)
+{
+    return section ? section_locks[section - 1] : options.lock;
+}
+static FM1_DSP_CODE const struct groove_parameter_lock *const_locks_for_section(unsigned section)
+{
+    return section ? section_locks[section - 1] : options.lock;
+}
+void groove_sequence_sections_init(struct groove_project *p)
+{
+    if (!p)
+        return;
+    memset(&p->sections, 0, sizeof p->sections);
+    p->sections.version = 1;
+    for (unsigned section = 1; section < NUM_SECTIONS; ++section) {
+        memcpy(p->sections.step[section - 1], p->step, sizeof p->step);
+        for (unsigned track = 0; track < GROOVE_TRACKS; ++track)
+            p->sections.sequence_pages[section - 1][track] =
+                p->preset[track].sequence_pages;
+        memcpy(p->sections.lock[section - 1], p->sequence.lock,
+               sizeof p->sequence.lock);
+    }
+    for (unsigned track = 0; track < GROOVE_TRACKS; ++track) {
+        p->sections.chain_length[track] = 1;
+        p->sections.chain_mode[track] = GROOVE_CHAIN_SINGLE_LOOP;
+    }
+}
+static int sequence_locks_valid(const struct groove_project *p,
+                                const struct groove_parameter_lock *locks)
+{
+    for (unsigned i = 0; i < GROOVE_LOCKS; ++i) {
+        const struct groove_parameter_lock *l = &locks[i];
+        if (l->track == 255)
+            continue;
+        if (l->track >= GROOVE_TRACKS || l->step >= GROOVE_STEPS || l->value > 127)
+            return 0;
+        unsigned type = p->preset[l->track].type;
+        unsigned limit = type == GROOVE_DX7 ? 145
+                         : type == GROOVE_303 ? 12
+                         : type == GROOVE_SAMPLE ? SAMPLE_DRUM_PADS * SAMPLE_DRUM_PARAMS
+                         : type == GROOVE_808 ? 1 : 4;
+        if (l->parameter >= limit)
+            return 0;
+        for (unsigned j = 0; j < i; ++j)
+            if (locks[j].track == l->track && locks[j].step == l->step)
+                return 0;
+    }
+    return 1;
+}
 __attribute__((cold, minsize)) int groove_sequence_valid(const struct groove_project *p)
 {
     const struct groove_sequence_options *o = &p->sequence;
-    if (o->version != 4 || o->swing > 50 || o->metronome > 2 || o->count_in > 1)
+    if (o->version != 4 || o->swing > 50 || o->metronome > 2 || o->count_in > 1 ||
+        p->sections.version != 1)
         return 0;
     for (unsigned c = 0; c < GROOVE_CHORDS; ++c) {
         unsigned n = o->chord[c][0];
@@ -67,56 +123,59 @@ __attribute__((cold, minsize)) int groove_sequence_valid(const struct groove_pro
                 return 0;
         }
     }
-    for (unsigned t = 0; t < 8; ++t)
-        for (unsigned s = 0; s < 64; ++s) {
-            const struct groove_step *v = &p->step[t][s];
-            if (v->note > 127 || v->velocity > 127)
+    for (unsigned section = 0; section < NUM_SECTIONS; ++section) {
+        const struct groove_parameter_lock *locks = section
+            ? p->sections.lock[section - 1] : p->sequence.lock;
+        if (!sequence_locks_valid(p, locks))
+            return 0;
+        for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
+            unsigned pages = section ? p->sections.sequence_pages[section - 1][t]
+                                     : p->preset[t].sequence_pages;
+            if (pages > 3)
                 return 0;
-            if (p->preset[t].type == GROOVE_808 || p->preset[t].type == GROOVE_SAMPLE) {
-                if (v->note & 15U)
-                    return 0; /* Low nibble is reserved for drums. */
-                if (p->preset[t].type == GROOVE_SAMPLE && (v->drums >> SAMPLE_DRUM_PADS))
-                    return 0; /* Sampler patterns address only the eight active pads. */
-            } else {
-                unsigned chord = v->drums & 31U;
-                if ((v->drums & 0xc000U /* bits 14..15 reserved; bit 13 = alt (GROOVE_STEP_ALT) */) || chord > 16 || (chord && !o->chord[chord - 1][0]))
+            for (unsigned s = 0; s < GROOVE_STEPS; ++s) {
+                const struct groove_step *v = section ? &p->sections.step[section - 1][t][s]
+                                                       : &p->step[t][s];
+                if (v->note > 127 || v->velocity > 127)
                     return 0;
-                if (chord && v->note + o->chord[chord - 1][o->chord[chord - 1][0] - 1] > 127)
-                    return 0;
+                if (p->preset[t].type == GROOVE_808 || p->preset[t].type == GROOVE_SAMPLE) {
+                    if (v->note & 15U)
+                        return 0;
+                    if (p->preset[t].type == GROOVE_SAMPLE &&
+                        (v->drums >> SAMPLE_DRUM_PADS))
+                        return 0;
+                } else {
+                    unsigned chord = v->drums & 31U;
+                    if ((v->drums & 0xc000U) || chord > GROOVE_CHORDS ||
+                        (chord && !o->chord[chord - 1][0]))
+                        return 0;
+                    if (chord && v->note + o->chord[chord - 1][o->chord[chord - 1][0] - 1] > 127)
+                        return 0;
+                }
             }
         }
-    for (unsigned i = 0; i < GROOVE_LOCKS; ++i) {
-        const struct groove_parameter_lock *l = &o->lock[i];
-        if (l->track == 255)
-            continue;
-        if (l->track >= 8 || l->step >= 64 || l->value > 127)
+    }
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
+        if (!p->sections.chain_length[t] ||
+            p->sections.chain_length[t] > GROOVE_CHAIN_SLOTS ||
+            p->sections.chain_mode[t] > GROOVE_CHAIN_HOLD_LAST)
             return 0;
-        unsigned type = p->preset[l->track].type, limit = type == GROOVE_DX7      ? 145
-                                                          : type == GROOVE_303    ? 12
-                                                          : type == GROOVE_SAMPLE ? SAMPLE_DRUM_PADS * SAMPLE_DRUM_PARAMS
-                                                          : type == GROOVE_808    ? 1
-                                                                                  : 4;
-        if (l->parameter >= limit)
-            return 0;
-        for (unsigned j = 0; j < i; ++j)
-            if (o->lock[j].track == l->track && o->lock[j].step == l->step)
+        for (unsigned slot = 0; slot < p->sections.chain_length[t]; ++slot)
+            if (p->sections.chain_slots[t][slot] >= NUM_SECTIONS)
                 return 0;
     }
     return 1;
 }
 static __attribute__((noinline, minsize)) void masks(unsigned track)
 {
-    active[track] = 0;
-    memset(drum_active[track], 0, sizeof drum_active[track]);
     unsigned pads = groove_pad_count(track);
-    uint64_t bit = 1;
-    for (unsigned s = 0; s < 64; ++s, bit <<= 1) {
-        if (pads ? pattern[track][s].drums != 0 : pattern[track][s].velocity != 0)
-            active[track] |= bit;
-        if (pads)
-            for (unsigned d = 0; d < pads; ++d)
-                if (pattern[track][s].drums & (1U << d))
-                    drum_active[track][d] |= bit;
+    for (unsigned section = 0; section < NUM_SECTIONS; ++section) {
+        active[section][track] = 0;
+        uint64_t bit = 1;
+        for (unsigned s = 0; s < GROOVE_STEPS; ++s, bit <<= 1)
+            if (pads ? pattern[section][track][s].drums != 0
+                     : pattern[section][track][s].velocity != 0)
+                active[section][track] |= bit;
     }
 }
 static FM1_DSP_CODE void release_track(struct clock_state *c, unsigned i)
@@ -142,8 +201,19 @@ static FM1_DSP_CODE void release(struct clock_state *c)
 static FM1_DSP_CODE void clock_publish(void)
 {
     const struct clock_state *c = &sequence_clock;
-    for (unsigned i = 0; i < GROOVE_TRACKS; ++i)
+    for (unsigned i = 0; i < GROOVE_TRACKS; ++i) {
         published.positions[i] = (uint8_t)(c->current[i] | ((c->length[i] / 16U - 1U) << 6));
+        unsigned section = c->started[i] ? c->section[i] : chain_slots[i][0];
+        unsigned next_slot = c->chain_index[i];
+        if (chain_modes[i] == GROOVE_CHAIN_LOOP)
+            next_slot = (next_slot + 1U) % chain_lengths[i];
+        else if (chain_modes[i] == GROOVE_CHAIN_HOLD_LAST &&
+                 next_slot + 1U < chain_lengths[i])
+            ++next_slot;
+        published.sections[i] = (uint8_t)section;
+        published.next_sections[i] = chain_modes[i] == GROOVE_CHAIN_SINGLE_LOOP
+            ? (uint8_t)section : chain_slots[i][next_slot];
+    }
     published.word = c->tick | (c->playing ? 128U : 0U) | (c->seen ? 256U : 0U) |
                             (c->lost ? 512U : 0U) | ((uint32_t)c->countdown << 10) |
                             (c->first && !c->tick ? 32768U : 0U) |
@@ -164,6 +234,20 @@ static FM1_DSP_CODE unsigned gate_value(const struct groove_step *v)
     unsigned g = (v->drums >> 5) & 15U;
     return g ? g == 15 ? 16 : g : 8;
 }
+static FM1_DSP_CODE void chain_advance(struct clock_state *c, unsigned track)
+{
+    unsigned count = chain_lengths[track];
+    if (chain_modes[track] == GROOVE_CHAIN_SINGLE_LOOP) {
+        c->chain_index[track] = 0;
+        c->section[track] = chain_slots[track][0];
+    } else {
+        if (chain_modes[track] == GROOVE_CHAIN_LOOP)
+            c->chain_index[track] = (uint8_t)((c->chain_index[track] + 1U) % count);
+        else if (c->chain_index[track] + 1U < count)
+            ++c->chain_index[track];
+        c->section[track] = chain_slots[track][c->chain_index[track]];
+    }
+}
 static FM1_DSP_CODE void sequence_event(void)
 {
     struct clock_state *c = &sequence_clock;
@@ -177,21 +261,29 @@ static FM1_DSP_CODE void sequence_event(void)
     }
     for (unsigned i = 0; i < GROOVE_TRACKS; ++i) {
         unsigned track = i, s = c->next[i];
-        if (!s)
-            c->length[i] = lengths[track];
+        if (!c->started[i]) {
+            c->chain_index[i] = 0;
+            c->section[i] = chain_slots[track][0];
+            c->started[i] = 1;
+            c->length[i] = lengths[c->section[i]][track];
+        } else if (!s) {
+            chain_advance(c, track);
+            c->length[i] = lengths[c->section[i]][track];
+        }
         c->current[i] = (uint8_t)s;
         c->next[i] = (uint8_t)((s + 1U) % c->length[i]);
         if (groove_track_role(track) != GROOVE_TRACK_NORMAL) continue;
-        const struct groove_step *v = &pattern[track][s];
+        const struct groove_step *v = &pattern[c->section[i]][track][s];
         unsigned pads = groove_pad_count(track);
         unsigned probability = pads ? v->note >> 4 : (v->drums >> 9) & 7U;
         c->random ^= c->random << 13;
         c->random ^= c->random >> 17;
         c->random ^= c->random << 5;
         groove_lock_restore(track);
+        const struct groove_parameter_lock *locks = const_locks_for_section(c->section[i]);
         for (unsigned l = 0; l < GROOVE_LOCKS; ++l)
-            if (options.lock[l].track == track && options.lock[l].step == s)
-                groove_lock_apply(track, options.lock[l].parameter, options.lock[l].value);
+            if (locks[l].track == track && locks[l].step == s)
+                groove_lock_apply(track, locks[l].parameter, locks[l].value);
         if (probability && (c->random & 7U) >= probability) {
             release_track(c, i);
             continue;
@@ -248,9 +340,13 @@ __attribute__((cold, minsize)) void groove_sequence_init(void)
 {
     memset(pattern, 0, sizeof pattern);
     memset(active, 0, sizeof active);
-    memset(drum_active, 0, sizeof drum_active);
     memset(&sequence_clock, 0, sizeof sequence_clock);
     memset(lengths, 64, sizeof lengths);
+    memset(edit_section, 0, sizeof edit_section);
+    memset(chain_slots, 0, sizeof chain_slots);
+    memset(chain_lengths, 1, sizeof chain_lengths);
+    memset(chain_modes, GROOVE_CHAIN_SINGLE_LOOP, sizeof chain_modes);
+    memset(section_locks, 255, sizeof section_locks);
     tempo = 120;
     memset(&tap_tempo, 0, sizeof tap_tempo);
     groove_sequence_defaults(&options);
@@ -258,10 +354,12 @@ __attribute__((cold, minsize)) void groove_sequence_init(void)
     sequence_clock.random = 0x6d2b79f5U;
     memset(sequence_clock.held, 255, sizeof sequence_clock.held);
     memset(sequence_clock.length, 64, sizeof sequence_clock.length);
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t)
+        for (unsigned s = 0; s < GROOVE_STEPS; ++s)
+            pattern[0][t][s].note = groove_pad_count(t) ? 0 : 60;
+    for (unsigned section = 1; section < NUM_SECTIONS; ++section)
+        memcpy(pattern[section], pattern[0], sizeof pattern[0]);
     clock_publish();
-    for (unsigned t = 0; t < 8; ++t)
-        for (unsigned s = 0; s < 64; ++s)
-            pattern[t][s].note = groove_pad_count(t) ? 0 : 60;
 }
 FM1_DSP_CODE unsigned groove_clock_mode(void)
 {
@@ -281,7 +379,7 @@ __attribute__((cold, minsize)) void groove_clock_set(unsigned mode)
     sequence_clock.random = 0x6d2b79f5U;
     memset(sequence_clock.held, 255, sizeof sequence_clock.held);
     for (unsigned i = 0; i < GROOVE_TRACKS; ++i)
-        sequence_clock.length[i] = lengths[i];
+        sequence_clock.length[i] = lengths[chain_slots[i][0]][i];
     clock_publish();
     clock_mode = mode;
     tap_tempo.armed = 0;
@@ -299,7 +397,9 @@ FM1_DSP_CODE void groove_sequence_position(unsigned position)
     c->countdown = 0;
     c->first = 1;
     for (unsigned i = 0; i < GROOVE_TRACKS; ++i) {
-        c->length[i] = lengths[i];
+        c->started[i] = 0;
+        c->chain_index[i] = 0;
+        c->length[i] = lengths[chain_slots[i][0]][i];
         c->next[i] = c->current[i] = (uint8_t)(position % c->length[i]);
     }
     clock_publish();
@@ -317,7 +417,9 @@ FM1_DSP_CODE void groove_sequence_transport(uint8_t status)
         c->countdown = status == 0xfa && options.count_in && groove_edit_recording() ? 17 : 0;
         for (unsigned i = 0; i < GROOVE_TRACKS; ++i) {
             c->next[i] = c->current[i] = 0;
-            c->length[i] = lengths[i];
+            c->started[i] = 0;
+            c->chain_index[i] = 0;
+            c->length[i] = lengths[chain_slots[i][0]][i];
         }
     } else if (status == 0xfb)
         c->playing = 1;
@@ -329,7 +431,8 @@ FM1_DSP_CODE void groove_sequence_transport(uint8_t status)
     }
     if (!c->playing)
         for (unsigned i = 0; i < GROOVE_TRACKS; ++i) {
-            c->length[i] = lengths[i];
+            if (!c->started[i])
+                c->length[i] = lengths[chain_slots[i][0]][i];
             c->next[i] %= c->length[i];
             c->current[i] %= c->length[i];
         }
@@ -449,7 +552,8 @@ __attribute__((cold, minsize)) void groove_sequence_keep_transport(unsigned rest
         memset(sequence_clock.gate, 0, sizeof sequence_clock.gate);
         memset(sequence_clock.tied, 0, sizeof sequence_clock.tied);
         for (unsigned i = 0; i < GROOVE_TRACKS; ++i) {
-            sequence_clock.length[i] = lengths[i];
+            if (!sequence_clock.started[i])
+                sequence_clock.length[i] = lengths[chain_slots[i][0]][i];
             sequence_clock.next[i] %= sequence_clock.length[i];
             sequence_clock.current[i] %= sequence_clock.length[i];
         }
@@ -462,7 +566,8 @@ __attribute__((cold, minsize)) void groove_sequence_edit(unsigned track, unsigne
     if (groove_track_role(track) != GROOVE_TRACK_NORMAL) return;
     if (track >= 8 || step >= 64 || note > 127 || velocity > 127)
         return;
-    struct groove_step *v = &pattern[track][step];
+    unsigned section = edit_section[track];
+    struct groove_step *v = &pattern[section][track][step];
     int d = groove_pad_count(track) ? groove_pad_index(track, note) : -1;
     if (groove_pad_count(track) && d < 0)
         return;
@@ -491,19 +596,31 @@ __attribute__((cold, minsize)) void groove_sequence_edit(unsigned track, unsigne
 }
 unsigned groove_sequence_length(unsigned track)
 {
-    return track < 8 ? lengths[track] : 0;
+    return track < GROOVE_TRACKS ? lengths[edit_section[track]][track] : 0;
 }
 __attribute__((cold, minsize)) void groove_sequence_length_set(unsigned track, unsigned steps)
 {
+    if (track < GROOVE_TRACKS)
+        groove_sequence_section_length_set(track, edit_section[track], steps);
+}
+unsigned groove_sequence_section_length(unsigned track, unsigned section)
+{
+    return track < GROOVE_TRACKS && section < NUM_SECTIONS ? lengths[section][track] : 0;
+}
+__attribute__((cold, minsize)) void groove_sequence_section_length_set(unsigned track,
+                                                                        unsigned section,
+                                                                        unsigned steps)
+{
     if (groove_track_role(track) != GROOVE_TRACK_NORMAL) return;
-    if (track >= 8 || !steps || steps > 64 || (steps & 15U) || lengths[track] == steps)
+    if (track >= GROOVE_TRACKS || section >= NUM_SECTIONS || !steps ||
+        steps > GROOVE_STEPS || (steps & 15U) || lengths[section][track] == steps)
         return;
-    groove_edit_checkpoint(0x20000U + track);
+    groove_edit_checkpoint(0x20000U + track * NUM_SECTIONS + section);
     fm1_web_pause();
-    lengths[track] = (uint8_t)steps;
+    lengths[section][track] = (uint8_t)steps;
     unsigned i = track;
     struct clock_state *c = &sequence_clock;
-    if (!c->playing) {
+    if (!c->playing && c->section[i] == section) {
         c->length[i] = (uint8_t)steps;
         c->next[i] %= steps;
         c->current[i] %= steps;
@@ -511,6 +628,130 @@ __attribute__((cold, minsize)) void groove_sequence_length_set(unsigned track, u
     }
     fm1_web_resume();
     groove_project_touch();
+}
+unsigned groove_sequence_edit_section(unsigned track)
+{
+    return track < GROOVE_TRACKS ? edit_section[track] : 0;
+}
+int groove_sequence_edit_section_set(unsigned track, unsigned section)
+{
+    if (track >= GROOVE_TRACKS || section >= NUM_SECTIONS)
+        return -1;
+    edit_section[track] = (uint8_t)section;
+    return 0;
+}
+unsigned groove_sequence_play_section(unsigned track)
+{
+    return track < GROOVE_TRACKS ? published.sections[track] : 0;
+}
+unsigned groove_sequence_next_section(unsigned track)
+{
+    return track < GROOVE_TRACKS ? published.next_sections[track] : 0;
+}
+unsigned groove_sequence_chain_count(unsigned track)
+{
+    return track < GROOVE_TRACKS ? chain_lengths[track] : 0;
+}
+unsigned groove_sequence_chain_mode(unsigned track)
+{
+    return track < GROOVE_TRACKS ? chain_modes[track] : 0;
+}
+unsigned groove_sequence_chain_slot(unsigned track, unsigned slot)
+{
+    return track < GROOVE_TRACKS && slot < chain_lengths[track]
+        ? chain_slots[track][slot] : NUM_SECTIONS;
+}
+int groove_sequence_chain_set(unsigned track, const uint8_t *slots, unsigned count,
+                              unsigned mode)
+{
+    if (track >= GROOVE_TRACKS || !slots || !count ||
+        count > GROOVE_CHAIN_SLOTS || mode > GROOVE_CHAIN_HOLD_LAST)
+        return -1;
+    for (unsigned i = 0; i < count; ++i)
+        if (slots[i] >= NUM_SECTIONS)
+            return -1;
+    groove_edit_checkpoint(0x21000U + track);
+    fm1_web_pause();
+    memcpy(chain_slots[track], slots, count);
+    chain_lengths[track] = (uint8_t)count;
+    chain_modes[track] = (uint8_t)mode;
+    if (sequence_clock.chain_index[track] >= count)
+        sequence_clock.chain_index[track] = (uint8_t)(count - 1U);
+    if (!sequence_clock.started[track]) {
+        sequence_clock.section[track] = slots[0];
+        sequence_clock.length[track] = lengths[slots[0]][track];
+    }
+    clock_publish();
+    fm1_web_resume();
+    groove_project_touch();
+    return 0;
+}
+int groove_sequence_chain_insert(unsigned track, unsigned slot, unsigned section)
+{
+    if (track >= GROOVE_TRACKS || section >= NUM_SECTIONS ||
+        slot > chain_lengths[track] || chain_lengths[track] >= GROOVE_CHAIN_SLOTS)
+        return -1;
+    uint8_t slots[GROOVE_CHAIN_SLOTS];
+    unsigned count = chain_lengths[track];
+    memcpy(slots, chain_slots[track], slot);
+    slots[slot] = (uint8_t)section;
+    memcpy(slots + slot + 1U, chain_slots[track] + slot, count - slot);
+    return groove_sequence_chain_set(track, slots, count + 1U, chain_modes[track]);
+}
+int groove_sequence_chain_remove(unsigned track, unsigned slot)
+{
+    if (track >= GROOVE_TRACKS || slot >= chain_lengths[track] ||
+        chain_lengths[track] <= 1)
+        return -1;
+    uint8_t slots[GROOVE_CHAIN_SLOTS];
+    unsigned count = chain_lengths[track];
+    memcpy(slots, chain_slots[track], slot);
+    memcpy(slots + slot, chain_slots[track] + slot + 1U, count - slot - 1U);
+    return groove_sequence_chain_set(track, slots, count - 1U, chain_modes[track]);
+}
+int groove_sequence_section_copy(unsigned track, unsigned source, unsigned destination)
+{
+    if (track >= GROOVE_TRACKS || source >= NUM_SECTIONS ||
+        destination >= NUM_SECTIONS || source == destination)
+        return -1;
+    struct groove_parameter_lock next[GROOVE_LOCKS];
+    const struct groove_parameter_lock *from = const_locks_for_section(source);
+    struct groove_parameter_lock *to = locks_for_section(destination);
+    memcpy(next, to, sizeof next);
+    for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
+        if (next[i].track == track)
+            next[i].track = 255;
+    for (unsigned i = 0; i < GROOVE_LOCKS; ++i) {
+        if (from[i].track != track)
+            continue;
+        unsigned slot = 0;
+        while (slot < GROOVE_LOCKS && next[slot].track != 255)
+            ++slot;
+        if (slot == GROOVE_LOCKS)
+            return -2;
+        next[slot] = from[i];
+    }
+    groove_edit_checkpoint(0x22000U + track * NUM_SECTIONS + destination);
+    fm1_web_pause();
+    memcpy(pattern[destination][track], pattern[source][track],
+           sizeof pattern[destination][track]);
+    lengths[destination][track] = lengths[source][track];
+    memcpy(to, next, sizeof next);
+    fm1_web_resume();
+    masks(track);
+    groove_project_touch();
+    return 0;
+}
+void groove_sequence_track_locks_clear(unsigned track)
+{
+    if (track >= GROOVE_TRACKS)
+        return;
+    for (unsigned section = 0; section < NUM_SECTIONS; ++section) {
+        struct groove_parameter_lock *locks = locks_for_section(section);
+        for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
+            if (locks[i].track == track)
+                locks[i].track = 255;
+    }
 }
 __attribute__((cold, minsize)) void groove_tempo_edit(int delta)
 {
@@ -563,6 +804,7 @@ void groove_sequence_view(unsigned track, unsigned step, struct groove_view *v)
 {
     uint32_t state = published.word,
              position = published.positions[track];
+    unsigned section = edit_section[track];
     v->clock_mode = (uint8_t)clock_mode;
     v->clock_state = (state & 512U)   ? GROOVE_CLOCK_LOST
                      : (state & 256U) ? GROOVE_CLOCK_LOCKED
@@ -570,14 +812,43 @@ void groove_sequence_view(unsigned track, unsigned step, struct groove_view *v)
     v->tempo = clock_mode == GROOVE_CLOCK_MIDI ? (uint16_t)(state >> 16) : (uint16_t)tempo;
     v->playing = (state >> 7) & 1U;
     v->sequence_length = (uint8_t)((((position >> 6) & 3U) + 1U) * 16U);
-    v->next_length = lengths[track];
+    v->next_length = lengths[section][track];
     v->play_step = position & 63U;
-    v->step = pattern[track][step];
-    v->active_steps = active[track];
+    v->edit_section = (uint8_t)section;
+    v->active_section = published.sections[track];
+    v->next_section = published.next_sections[track];
+    v->chain_position = sequence_clock.chain_index[track];
+    v->chain_length = chain_lengths[track];
+    v->chain_mode = chain_modes[track];
+    v->step = pattern[section][track][step];
+    v->active_steps = active[section][track];
+}
+void groove_sequence_section_view(unsigned track, unsigned section, unsigned step,
+                                  struct groove_step *cell, uint64_t *active_steps)
+{
+    if (track >= GROOVE_TRACKS || section >= NUM_SECTIONS || step >= GROOVE_STEPS) {
+        if (cell) memset(cell, 0, sizeof *cell);
+        if (active_steps) *active_steps = 0;
+        return;
+    }
+    if (cell) *cell = pattern[section][track][step];
+    if (active_steps) *active_steps = active[section][track];
 }
 uint64_t groove_drum_steps(unsigned track, unsigned drum)
 {
-    return track < 8 && drum < 16 ? drum_active[track][drum] : 0;
+    if (track >= GROOVE_TRACKS)
+        return 0;
+    return groove_drum_section_steps(track, edit_section[track], drum);
+}
+uint64_t groove_drum_section_steps(unsigned track, unsigned section, unsigned drum)
+{
+    if (track >= GROOVE_TRACKS || section >= NUM_SECTIONS || drum >= GROOVE_PADS)
+        return 0;
+    uint64_t mask = 0, bit = 1;
+    for (unsigned step = 0; step < GROOVE_STEPS; ++step, bit <<= 1)
+        if (pattern[section][track][step].drums & (1U << drum))
+            mask |= bit;
+    return mask;
 }
 __attribute__((cold, minsize)) void groove_sequence_source_changed(unsigned track)
 {
@@ -588,11 +859,26 @@ __attribute__((cold, minsize)) void groove_sequence_source_changed(unsigned trac
 }
 __attribute__((cold, minsize)) void groove_sequence_copy(struct groove_project *p)
 {
-    memcpy(p->step, pattern, sizeof pattern);
+    memcpy(p->step, pattern[0], sizeof p->step);
     p->sequence = options;
     p->tempo = (uint16_t)tempo;
-    for (unsigned t = 0; t < 8; ++t)
-        p->preset[t].sequence_pages = (uint8_t)((lengths[t] >> 4) & 3U);
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
+        p->preset[t].sequence_pages = (uint8_t)((lengths[0][t] >> 4) & 3U);
+        for (unsigned section = 1; section < NUM_SECTIONS; ++section)
+            p->sections.sequence_pages[section - 1][t] =
+                (uint8_t)((lengths[section][t] >> 4) & 3U);
+        for (unsigned section = 0; section < GROOVE_CHAIN_SLOTS; ++section)
+            p->sections.chain_slots[t][section] = chain_slots[t][section];
+        p->sections.chain_length[t] = chain_lengths[t];
+        p->sections.chain_mode[t] = chain_modes[t];
+    }
+    for (unsigned section = 1; section < NUM_SECTIONS; ++section) {
+        memcpy(p->sections.step[section - 1], pattern[section],
+               sizeof p->sections.step[section - 1]);
+        memcpy(p->sections.lock[section - 1], section_locks[section - 1],
+               sizeof p->sections.lock[section - 1]);
+    }
+    p->sections.version = 1;
 }
 __attribute__((cold, minsize)) void groove_sequence_restore(const struct groove_project *p)
 {
@@ -607,14 +893,32 @@ __attribute__((cold, minsize)) void groove_sequence_restore(const struct groove_
             memset(c->held[i], 255, sizeof c->held[i]); c->gate[i] = c->tied[i] = 0;
         }
     }
-    memcpy(pattern, p->step, sizeof pattern);
+    memcpy(pattern[0], p->step, sizeof p->step);
     options = p->sequence;
     tempo = p->tempo;
-    for (unsigned t = 0; t < 8; ++t) {
-        lengths[t] = p->preset[t].sequence_pages ? p->preset[t].sequence_pages * 16U : 64;
-        sequence_clock.length[t] = lengths[t];
-        sequence_clock.next[t] %= lengths[t];
-        sequence_clock.current[t] %= lengths[t];
+    memset(edit_section, 0, sizeof edit_section);
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
+        lengths[0][t] = p->preset[t].sequence_pages ? p->preset[t].sequence_pages * 16U : 64;
+        memcpy(chain_slots[t], p->sections.chain_slots[t], GROOVE_CHAIN_SLOTS);
+        chain_lengths[t] = p->sections.chain_length[t];
+        chain_modes[t] = p->sections.chain_mode[t];
+        for (unsigned section = 1; section < NUM_SECTIONS; ++section) {
+            memcpy(pattern[section][t], p->sections.step[section - 1][t],
+                   sizeof pattern[section][t]);
+            lengths[section][t] = p->sections.sequence_pages[section - 1][t]
+                ? p->sections.sequence_pages[section - 1][t] * 16U : 64;
+        }
+        sequence_clock.started[t] = 0;
+        sequence_clock.chain_index[t] = 0;
+        sequence_clock.section[t] = chain_slots[t][0];
+        sequence_clock.length[t] = lengths[chain_slots[t][0]][t];
+        sequence_clock.next[t] %= sequence_clock.length[t];
+        sequence_clock.current[t] %= sequence_clock.length[t];
+    }
+    for (unsigned section = 1; section < NUM_SECTIONS; ++section)
+        memcpy(section_locks[section - 1], p->sections.lock[section - 1],
+               sizeof section_locks[section - 1]);
+    for (unsigned t = 0; t < GROOVE_TRACKS; ++t) {
         groove_sequence_source_changed(t);
     }
     clock_publish();
@@ -622,7 +926,8 @@ __attribute__((cold, minsize)) void groove_sequence_restore(const struct groove_
 void groove_sequence_read(unsigned track, unsigned first, struct groove_step *cells, unsigned count)
 {
     if (track < 8 && first <= 64 && count <= 64 - first)
-        memcpy(cells, pattern[track] + first, count * sizeof *cells);
+        memcpy(cells, pattern[edit_section[track]][track] + first,
+               count * sizeof *cells);
 }
 __attribute__((cold, minsize)) void groove_sequence_replace(unsigned track, unsigned first, const struct groove_step *cells,
                              unsigned count)
@@ -631,19 +936,33 @@ __attribute__((cold, minsize)) void groove_sequence_replace(unsigned track, unsi
     if (track >= 8 || first > 64 || count > 64 - first)
         return;
     fm1_web_pause();
-    memcpy(pattern[track] + first, cells, count * sizeof *cells);
+    memcpy(pattern[edit_section[track]][track] + first, cells, count * sizeof *cells);
     fm1_web_resume();
     masks(track);
     groove_project_touch();
 }
-void groove_sequence_options_copy(struct groove_sequence_options *o)
+void groove_sequence_options_copy(unsigned track, struct groove_sequence_options *o)
 {
     *o = options;
+    if (track < GROOVE_TRACKS)
+        memcpy(o->lock, const_locks_for_section(edit_section[track]),
+               sizeof o->lock);
 }
-void groove_sequence_options_set(const struct groove_sequence_options *o)
+void groove_sequence_options_set(unsigned track, const struct groove_sequence_options *o)
 {
     fm1_web_pause();
-    options = *o;
+    if (track < GROOVE_TRACKS) {
+        unsigned section = edit_section[track];
+        if (section)
+            memcpy(locks_for_section(section), o->lock, sizeof o->lock);
+        else
+            memcpy(options.lock, o->lock, sizeof options.lock);
+        struct groove_sequence_options next = *o;
+        memcpy(next.lock, options.lock, sizeof next.lock);
+        options = next;
+    } else {
+        options = *o;
+    }
     fm1_web_resume();
     groove_project_touch();
 }
@@ -656,7 +975,9 @@ unsigned groove_step_setting(unsigned track, unsigned step, unsigned setting)
 {
     if (track >= 8 || step >= 64)
         return 0;
-    const struct groove_step *v = &pattern[track][step];
+    unsigned section = edit_section[track];
+    const struct groove_step *v = &pattern[section][track][step];
+    const struct groove_parameter_lock *locks = const_locks_for_section(section);
     unsigned pads = groove_pad_count(track);
     if (setting == 0)
         return v->velocity;
@@ -669,8 +990,8 @@ unsigned groove_step_setting(unsigned track, unsigned step, unsigned setting)
     if (setting == 4)
         return pads ? 0 : (v->drums >> 12) & 1U;
     for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
-        if (options.lock[i].track == track && options.lock[i].step == step)
-            return setting == 5 ? options.lock[i].parameter + 1U : options.lock[i].value;
+        if (locks[i].track == track && locks[i].step == step)
+            return setting == 5 ? locks[i].parameter + 1U : locks[i].value;
     return 0;
 }
 __attribute__((cold, minsize)) int groove_step_setting_edit(unsigned track, unsigned step, unsigned setting, int delta)
@@ -681,6 +1002,8 @@ __attribute__((cold, minsize)) int groove_step_setting_edit(unsigned track, unsi
     unsigned pads = groove_pad_count(track), old = groove_step_setting(track, step, setting);
     if (pads && (setting == 1 || setting == 3 || setting == 4))
         return -1;
+    unsigned section = edit_section[track];
+    struct groove_parameter_lock *locks = locks_for_section(section);
     unsigned max = setting == 0 || setting == 6 ? 127
                    : setting == 1               ? 15
                    : setting == 2               ? 7
@@ -692,18 +1015,19 @@ __attribute__((cold, minsize)) int groove_step_setting_edit(unsigned track, unsi
         return 0;
     if (setting == 3 && next &&
         (!options.chord[next - 1][0] ||
-         pattern[track][step].note + options.chord[next - 1][options.chord[next - 1][0] - 1] > 127))
+         pattern[section][track][step].note +
+                 options.chord[next - 1][options.chord[next - 1][0] - 1] > 127))
         return -1;
     unsigned lock = GROOVE_LOCKS;
     if (setting >= 5) {
         for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
-            if (options.lock[i].track == track && options.lock[i].step == step) {
+            if (locks[i].track == track && locks[i].step == step) {
                 lock = i;
                 break;
             }
         if (lock == GROOVE_LOCKS && setting == 5 && next)
             for (unsigned i = 0; i < GROOVE_LOCKS; ++i)
-                if (options.lock[i].track == 255) {
+                if (locks[i].track == 255) {
                     lock = i;
                     break;
                 }
@@ -712,7 +1036,7 @@ __attribute__((cold, minsize)) int groove_step_setting_edit(unsigned track, unsi
     }
     groove_edit_checkpoint(0x40000U + track * 512U + step * 8U + setting);
     fm1_web_pause();
-    struct groove_step *v = &pattern[track][step];
+    struct groove_step *v = &pattern[section][track][step];
     if (setting == 0)
         v->velocity = (uint8_t)next;
     else if (setting == 1)
@@ -727,12 +1051,12 @@ __attribute__((cold, minsize)) int groove_step_setting_edit(unsigned track, unsi
     else if (setting == 4)
         v->drums = (uint16_t)((v->drums & ~0x1000U) | (next << 12));
     else if (setting == 5) {
-        options.lock[lock].track = next ? (uint8_t)track : 255;
-        options.lock[lock].step = (uint8_t)step;
-        options.lock[lock].parameter = (uint8_t)(next ? next - 1 : 0);
-        options.lock[lock].value = 64;
+        locks[lock].track = next ? (uint8_t)track : 255;
+        locks[lock].step = (uint8_t)step;
+        locks[lock].parameter = (uint8_t)(next ? next - 1 : 0);
+        locks[lock].value = 64;
     } else
-        options.lock[lock].value = (uint8_t)next;
+        locks[lock].value = (uint8_t)next;
     fm1_web_resume();
     masks(track);
     groove_project_touch();
@@ -772,7 +1096,10 @@ __attribute__((cold, minsize)) void groove_sequence_alt(unsigned track, unsigned
     if (groove_track_role(track) != GROOVE_TRACK_NORMAL) return;
     if (track >= 8 || step >= 64 || groove_pad_count(track)) return;
     fm1_web_pause();
-    pattern[track][step].drums = (uint16_t)((pattern[track][step].drums & ~GROOVE_STEP_ALT) | (alt ? GROOVE_STEP_ALT : 0U));
+    unsigned section = edit_section[track];
+    pattern[section][track][step].drums =
+        (uint16_t)((pattern[section][track][step].drums & ~GROOVE_STEP_ALT) |
+                   (alt ? GROOVE_STEP_ALT : 0U));
     fm1_web_resume();
 }
 __attribute__((cold, minsize)) int groove_sequence_chord(unsigned track, unsigned step, const uint8_t *notes, unsigned count,
@@ -799,12 +1126,13 @@ __attribute__((cold, minsize)) int groove_sequence_chord(unsigned track, unsigne
             unsigned used = 0;
             for (unsigned t = 0; t < 8; ++t)
                 if (!groove_pad_count(t))
-                    for (unsigned s = 0; s < 64; ++s)
-                        if (t != track || s != step) {
-                            unsigned c = pattern[t][s].drums & 31U;
-                            if (c)
-                                used |= 1U << (c - 1);
-                        }
+                    for (unsigned section = 0; section < NUM_SECTIONS; ++section)
+                        for (unsigned s = 0; s < GROOVE_STEPS; ++s)
+                            if (t != track || section != edit_section[track] || s != step) {
+                                unsigned c = pattern[section][t][s].drums & 31U;
+                                if (c)
+                                    used |= 1U << (c - 1);
+                            }
             for (unsigned i = 0; i < 16; ++i)
                 if (!(used & (1U << i))) {
                     id = i + 1;
@@ -818,9 +1146,11 @@ __attribute__((cold, minsize)) int groove_sequence_chord(unsigned track, unsigne
     fm1_web_pause();
     if (id)
         memcpy(options.chord[id - 1], chord, 8);
-    pattern[track][step].note = notes[0];
-    pattern[track][step].velocity = (uint8_t)velocity;
-    pattern[track][step].drums = (uint16_t)((pattern[track][step].drums & ~31U) | id);
+    unsigned section = edit_section[track];
+    pattern[section][track][step].note = notes[0];
+    pattern[section][track][step].velocity = (uint8_t)velocity;
+    pattern[section][track][step].drums =
+        (uint16_t)((pattern[section][track][step].drums & ~31U) | id);
     fm1_web_resume();
     masks(track);
     groove_project_touch();

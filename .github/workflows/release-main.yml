@@ -1,0 +1,79 @@
+name: Build and release main
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    env:
+      FM1_WASI_SDK: ${{ github.workspace }}\build\tools\wasi-sdk-27.0-x86_64-windows
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Cache WASI SDK
+        uses: actions/cache@v4
+        with:
+          path: build/tools/wasi-sdk-27.0-x86_64-windows
+          key: wasi-sdk-27-windows
+
+      - name: Install JieLi toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-2.5.3.exe'
+          try {
+            Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile $installer
+            $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              throw "JieLi toolchain installer failed with exit code $($process.ExitCode)."
+            }
+          } finally {
+            if (Test-Path -LiteralPath $installer) {
+              Remove-Item -LiteralPath $installer
+            }
+          }
+          $toolchain = 'C:\JL\pi32'
+          if (!(Test-Path -LiteralPath (Join-Path $toolchain 'bin\clang.exe'))) {
+            throw 'JieLi toolchain installation did not create C:\JL\pi32\bin\clang.exe.'
+          }
+          "FM1_PI32_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Build firmware package
+        shell: pwsh
+        env:
+          FM1_SOURCE_URL: https://github.com/${{ github.repository }}/archive/${{ github.sha }}.zip
+        run: .\build.bat --package
+
+      - name: Locate firmware package
+        id: firmware
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:GITHUB_WORKSPACE 'build\dx7\generated'
+          $packages = @(Get-ChildItem -LiteralPath $directory -Filter '*.fwsc' -File)
+          if ($packages.Count -ne 1) {
+            throw "Expected exactly one .fwsc package in $directory; found $($packages.Count)."
+          }
+          $relativePath = $packages[0].FullName.Substring($env:GITHUB_WORKSPACE.Length + 1).Replace('\', '/')
+          "path=$relativePath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publish commit prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.sha }}
+          target_commitish: ${{ github.sha }}
+          name: Main build ${{ github.sha }}
+          body: Automated prerelease built from commit ${{ github.sha }} on main.
+          prerelease: true
+          make_latest: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: ${{ steps.firmware.outputs.path }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -132,7 +132,7 @@ jobs:
               Write-Host "Graceful close did not finish; force-stopping Code::Blocks process $($process.Id)."
               Stop-Process -Id $process.Id -Force
             }
-            if (!$process.WaitForExit(10000)) {
+            if (!$process.WaitForExit(25000)) {
               throw "Code::Blocks process $($process.Id) did not exit after force-stop."
             }
             Write-Host 'Code::Blocks force-closed successfully.'

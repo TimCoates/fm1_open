@@ -12,7 +12,8 @@ $Profile = 'dx7'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $sdk = $PSScriptRoot
 $build = Join-Path $root "build/$Profile"
-$official = Join-Path $root 'build/official-web'
+$zyobyteWeb = Join-Path $root 'build/zyobyte-web'
+$firmwarePackageName = 'FM1_ZYOBYTE_OPEN.fwsc'
 $utf8 = New-Object Text.UTF8Encoding $false
 function Write-Text($file, $text) { [IO.File]::WriteAllText($file, $text, $utf8) }
 function Run($program, [string[]]$arguments) {
@@ -227,7 +228,7 @@ function Package-Firmware {
     $generated = Join-Path $build 'generated'
     $elf = Join-Path $build 'sdk.elf'
     $before = Hash $elf
-    $output = Join-Path $generated 'FM1_OFFICIAL_OPEN.fwsc'
+    $output = Join-Path $generated $firmwarePackageName
     $complete = $false
     Push-Location -LiteralPath $generated
     try {
@@ -266,15 +267,16 @@ Write-Text (Join-Path $build 'web-package-report.json') '{"integrated":false,"bo
 foreach ($name in @('build/dx7/update.html','build/site/index.html','build/site/.nojekyll',
         'build/dx7/sdk.elf','build/dx7/sdk.map','build/dx7/build-identity.json',
         'build/dx7/compile_commands.json','build/dx7/link-arguments.json',
+        'build/zyobyte-web/SHA256SUMS.txt','build/official-web/FM1-Official-Open-Source.html',
         'build/official-web/SHA256SUMS.txt')) {
     $oldWeb = Join-Path $root $name
     if ([IO.File]::Exists($oldWeb)) { [IO.File]::Delete($oldWeb) }
 }
-$oldWeb = Join-Path $official 'FM1-Official-Open-Source.html'
+$oldWeb = Join-Path $zyobyteWeb 'FM1-Zyobyte-Open-Source.html'
 if (Test-Path -LiteralPath $oldWeb) {
     Write-Text $oldWeb '<!doctype html><meta charset="utf-8"><title>FM1</title><p>Build incomplete. Run build.bat --package successfully before distributing this page.</p>'
 }
-foreach ($name in @('FM1_OFFICIAL_OPEN.fw','FM1_OFFICIAL_OPEN.fwsc')) {
+foreach ($name in @('FM1_OFFICIAL_OPEN.fw','FM1_OFFICIAL_OPEN.fwsc',$firmwarePackageName)) {
     $oldPackage = Join-Path $build "generated/$name"
     if (Test-Path -LiteralPath $oldPackage) { Remove-Item -LiteralPath $oldPackage }
 }
@@ -292,7 +294,7 @@ $releaseVersion = $versionMatch.Groups[1].Value
 $productMatch = [regex]::Match([IO.File]::ReadAllText((Join-Path $root 'app/version.h')), '(?m)^#define FM1_UPDATE_PRODUCT "(FM-1_8[0-9]{6})"\s*$')
 if (!$productMatch.Success) { throw 'Set a compatible FM1_UPDATE_PRODUCT in app/version.h.' }
 $firmwareProduct = $productMatch.Groups[1].Value
-Write-Host "Build FM1 Official Open $releaseVersion"
+Write-Host "Build Zyobyte FM1 Open $releaseVersion"
 if (!$Toolchain) { $Toolchain = Join-Path $sdk 'tools' }
 $Toolchain = [IO.Path]::GetFullPath($Toolchain)
 if (Test-Path -LiteralPath (Join-Path $Toolchain 'clang.exe')) { $Toolchain = Split-Path -Parent $Toolchain }
@@ -430,7 +432,7 @@ try {
     if ($FirmwareOnly) { Package-Firmware }
     if ($Package) {
         Package-Firmware
-        $packageFile = Join-Path $build 'generated/FM1_OFFICIAL_OPEN.fwsc'
+        $packageFile = Join-Path $build "generated/$firmwarePackageName"
         $packageBytes = [IO.File]::ReadAllBytes($packageFile)
         $familyNumber = $variant.update_family
         # Original V15 recovery image, separate from the Open release.

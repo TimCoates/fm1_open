@@ -93,7 +93,7 @@ function Build-Simulator {
     }
     [pscustomobject]@{file=$wasm; source_sha256=$sourceHash; cache_hit=$false}
 }
-$output = Join-Path $root $(if ($PackageJson) { 'build/official-web/FM1-Official-Open-Source.html' } else { 'build/preview/index.html' })
+$output = Join-Path $root $(if ($PackageJson) { 'build/zyobyte-web/FM1-Zyobyte-Open-Source.html' } else { 'build/preview/index.html' })
 # Invalidate old output before source URL validation can stop this build.
 foreach ($file in @($output, (Join-Path (Split-Path $output) 'SHA256SUMS.txt'))) {
     if ([IO.File]::Exists($file)) { [IO.File]::Delete($file) }

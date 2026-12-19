@@ -4,11 +4,11 @@
     "toolchain":  "JieLi Windows 2.5.3 (PI32v2 clang 4.0.1 r3)",
     "library_format":  "Native archives: ELF32 PI32v2, no LLVM bitcode or DWARF.",
     "files":  {
-                  "sdk/Build.ps1":  "cd941fe58ac5203b19b64dd0c9d050aca282af601426b34c498f0a8c55ef0b45",
+                  "sdk/Build.ps1":  "1ebaee5b92cfde5f74d99e73c7b7a74c5d041cdbea8d0488b7de069ff8174060",
                   "sdk/Package.cs":  "1073026536b64f0d90a60f1a4229703a7fd8d2eaefee2310d8161a4dabdbe2dd",
                   "sdk/Samples.js":  "c3ed443e996ffb84c8efa1f8cf87a8d031b30346ba5fb6c2d90635fafb51a3db",
                   "sdk/Simulator.js":  "f7ae09fd4edcac9927a9263bf6eb2c68849ad26f97585da882ec444b2f6795df",
-                  "sdk/Update.html.in":  "f262193bcc6cfbf2bccf6b09d5176b2d2e71e665304a06766af91b146c18ed70",
+                  "sdk/Update.html.in":  "86a57d61e0725db3df72f0b534db0b7e5dbbb0fd51cbac956c69c94a7bb0d247",
                   "sdk/WebUpdate.js":  "fa5a8628af4546382dfae4374f033fac37522d57132301ae8f0f1b6b74e77986",
                   "sdk/config/layout.h":  "a00c6e7f0c1f7f6b4f166168f9dd8d29184295d176370409af7b19768a92459f",
                   "sdk/firmware/FM-1_015.fwsc":  "db1642b2b6fa5c2cccb11ffd13878068bb28601678d3644049f99dc40e7edb8a",

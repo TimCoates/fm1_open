@@ -24,35 +24,90 @@ jobs:
           key: wasi-sdk-27-windows
 
       - name: Cache JieLi toolchain
+        id: jieli-cache
         uses: actions/cache@v4
         with:
           path: C:\JL\pi32
           key: jieli-pi32-2.5.3-windows
 
-      - name: Install JieLi toolchain
+      - name: Download JieLi toolchain installer
+        if: steps.jieli-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $toolchain = 'C:\JL\pi32'
-          if (!(Test-Path -LiteralPath (Join-Path $toolchain 'bin\clang.exe'))) {
-            $installer = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-2.5.3.exe'
-            try {
-              Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile $installer
-              $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
-              if ($process.ExitCode -ne 0) {
-                throw "JieLi toolchain installer failed with exit code $($process.ExitCode)."
-              }
-            } finally {
-              if (Test-Path -LiteralPath $installer) {
-                Remove-Item -LiteralPath $installer
-              }
+          $installer = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-2.5.3.exe'
+          $url = 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe'
+          Write-Host "Downloading JieLi toolchain 2.5.3 from $url"
+          & curl.exe --fail --location --retry 2 --retry-delay 5 --connect-timeout 30 --max-time 300 --progress-bar --show-error --output $installer $url
+          if ($LASTEXITCODE -ne 0) {
+            throw "Toolchain download failed with curl exit code $LASTEXITCODE."
+          }
+          $download = Get-Item -LiteralPath $installer
+          Write-Host ("Download complete: {0:N1} MiB at {1}" -f ($download.Length / 1MB), $download.FullName)
+
+      - name: Install JieLi toolchain
+        if: steps.jieli-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-2.5.3.exe'
+          if (!(Test-Path -LiteralPath $installer)) {
+            throw "Downloaded installer not found: $installer"
+          }
+          $log = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-install.log'
+          $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', "/LOG=$log")
+          Write-Host "Starting silent installation. Detailed Inno Setup log: $log"
+          $process = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $timeoutSeconds = 900
+          while (!$process.WaitForExit(30000)) {
+            $process.Refresh()
+            Write-Host ("Installer still running: elapsed {0:mm\:ss}, CPU {1:N1}s, working set {2:N0} MiB" -f
+              $timer.Elapsed, $process.TotalProcessorTime.TotalSeconds, ($process.WorkingSet64 / 1MB))
+            if (Test-Path -LiteralPath $log) {
+              $logInfo = Get-Item -LiteralPath $log
+              Write-Host ("Installer log: {0:N0} bytes, last updated {1:HH:mm:ss}" -f $logInfo.Length, $logInfo.LastWriteTime)
+              Get-Content -LiteralPath $log -Tail 1 | ForEach-Object { Write-Host "Installer: $_" }
             }
-          } else {
+            if ($timer.Elapsed.TotalSeconds -ge $timeoutSeconds) {
+              Stop-Process -Id $process.Id -Force
+              throw "JieLi toolchain installation exceeded the $timeoutSeconds-second timeout."
+            }
+          }
+          $process.Refresh()
+          if ($process.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log) {
+              Write-Host 'Last installer log entries:'
+              Get-Content -LiteralPath $log -Tail 30
+            }
+            throw "JieLi toolchain installer failed with exit code $($process.ExitCode)."
+          }
+          Write-Host ("Installer exited successfully after {0:mm\:ss}" -f $timer.Elapsed)
+          if (Test-Path -LiteralPath $log) {
+            Write-Host 'Final installer log entries:'
+            Get-Content -LiteralPath $log -Tail 20
+          }
+
+      - name: Verify JieLi toolchain
+        shell: pwsh
+        env:
+          JIELI_CACHE_HIT: ${{ steps.jieli-cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:JIELI_CACHE_HIT -eq 'true') {
             Write-Host 'Using cached JieLi toolchain.'
+          } else {
+            Write-Host 'Using newly installed JieLi toolchain.'
           }
-          if (!(Test-Path -LiteralPath (Join-Path $toolchain 'bin\clang.exe'))) {
-            throw 'JieLi toolchain installation did not create C:\JL\pi32\bin\clang.exe.'
+          $toolchain = 'C:\JL\pi32'
+          $compiler = Join-Path $toolchain 'bin\clang.exe'
+          if (!(Test-Path -LiteralPath $compiler)) {
+            throw "JieLi toolchain installation did not create $compiler."
           }
+          $info = Get-Item -LiteralPath $compiler
+          $hash = (Get-FileHash -LiteralPath $compiler -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host ("Toolchain compiler found: {0} ({1:N1} MiB)" -f $compiler, ($info.Length / 1MB))
+          Write-Host "clang.exe SHA-256: $hash"
           "FM1_PI32_TOOLCHAIN=$toolchain" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build firmware package
@@ -78,8 +133,8 @@ jobs:
         with:
           tag_name: ${{ github.sha }}
           target_commitish: ${{ github.sha }}
-          name: Main build ${{ github.sha }}
-          body: Automated prerelease built from commit ${{ github.sha }} on main.
+          name: Zyobyte build ${{ github.sha }}
+          body: Automated Zyobyte FM1 prerelease built from commit ${{ github.sha }} on main.
           prerelease: true
           make_latest: false
           overwrite_files: true

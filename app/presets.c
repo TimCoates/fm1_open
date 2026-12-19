@@ -6,20 +6,19 @@
 #include <string.h>
 
 /* FM1 arrangements. Small musical recipes expand into the normal
- * editable project format, avoiding sixteen 4 KiB images in program Flash.
+ * editable project format, avoiding full 4 KiB images in program Flash.
  * No random generation, engine allocation or live-state changes happen here.
  * Notes are MIDI pitches; masks read from bit 0 (the first sixteenth note).
  * Unused tracks stay empty, muted, and use the small PSG engine. */
 enum { KEYS, BASS, ARP, LEAD, PAD, BEAT, PERC, STAB };
-enum { ELECTRIC, BELL, ORGAN, ROUND_BASS, WARM_PAD, REED,
-       SOFT_EP, CLAV, GUITAR, MARIMBA, VIBES, BRASS, STRINGS, SUB_BASS, METAL, SOFT_LEAD };
+enum { FM_CLAV, FM_BRASS, FM_SOFT_LEAD };
 struct part {
     uint8_t source : 3, role : 3;
     uint8_t tone, level, sends;
 };
 struct scene {
     char name[13];
-    uint8_t bpm, root, minor, swing, rhythm, motif, count;
+    uint8_t bpm, root, swing, rhythm, motif, count;
     uint8_t decay, delay_steps, feedback, fx_level;
     struct part part[5];
 };
@@ -29,26 +28,12 @@ struct scene {
 #define PL(tone, role, level, rev, dly) {GROOVE_PLUCK, role, tone, level, rev + 16*dly}
 #define DR(level) {GROOVE_808, BEAT, 0, level, 0}
 #define SA(role, level) {GROOVE_SAMPLE, role, 0, level, 1}
-/* Sixteen genre sketches. Sends are intentional per part: bass stays
+/* The two retained genre sketches. Sends are intentional per part: bass stays
  * dry, keys get a small room, sparse leads and arps get tempo-related echoes.
  * delay_steps counts sixteenths at the scene's initial tempo. */
 static const struct scene scenes[GROOVE_FACTORY_PROJECTS] = {
-    {"NEON KEYS",   104,45,1, 8,0,0,4, 64,2,34,76, {FM(ELECTRIC,KEYS,96,4,1), FM(ROUND_BASS,BASS,92,0,0), PL(0,ARP,76,3,3), SA(BEAT,82)}},
-    {"ACID ALLEY",  130,38,1, 0,1,1,3, 38,2,42,68, {AC(1,BASS,42,0,1), DR(86), FM(SOFT_LEAD,LEAD,77,2,4)}},
-    {"VELVET DUSK",  82,41,1,18,2,2,4, 72,1,28,78, {FM(SOFT_EP,KEYS,102,5,0), FM(SUB_BASS,BASS,92,0,0), SA(BEAT,76), FM(VIBES,LEAD,76,4,3)}},
-    {"GLASS TIDE",   72,38,0, 0,0,3,3, 98,1,52,94, {FM(BELL,LEAD,94,7,5), PL(1,ARP,85,7,4), FM(WARM_PAD,PAD,89,7,0)}},
-    {"CHIP PARADE", 142,36,0, 0,3,4,4, 40,2,24,66, {PS(0,LEAD,64,2,2), PS(1,BASS,80,0,0), DR(76), FM(MARIMBA,ARP,76,2,1)}},
-    {"WOODLAND",     96,43,0, 5,4,5,4, 68,1,30,82, {PL(0,KEYS,105,5,1), FM(REED,LEAD,90,5,2), SA(PERC,68), FM(ROUND_BASS,BASS,87,0,0)}},
-    {"NIGHT DRIVE", 116,36,1, 0,1,0,4, 70,2,38,76, {FM(ROUND_BASS,BASS,96,0,0), FM(STRINGS,PAD,75,5,0), AC(2,ARP,28,2,3), DR(84)}},
-    {"DUB HARBOUR",  76,38,1,10,5,2,4, 74,1,70,84, {FM(SUB_BASS,BASS,99,0,0), FM(ORGAN,STAB,84,4,6), DR(82), PL(1,LEAD,74,3,5)}},
-    {"METRO FUNK",  112,40,1,12,6,5,4, 42,1,24,68, {FM(CLAV,STAB,97,2,0), AC(0,BASS,37,0,0), SA(BEAT,83), FM(BRASS,LEAD,73,3,1)}},
-    {"ORBIT BELLS",  92,45,1, 0,3,3,4, 86,2,48,78, {FM(BELL,LEAD,83,5,4), FM(MARIMBA,ARP,68,3,2), FM(SUB_BASS,BASS,82,0,0), DR(72)}},
-    {"DESERT STEP", 108,38,1, 8,7,1,4, 62,2,35,76, {PL(2,LEAD,87,4,3), AC(3,BASS,37,0,0), DR(79), FM(REED,PAD,60,4,0)}},
-    {"SOFT CURRENT",88,41,0,10,2,2,4, 62,1,27,76, {FM(SOFT_EP,KEYS,103,4,0), FM(ROUND_BASS,BASS,86,0,0), SA(PERC,65), FM(GUITAR,LEAD,81,3,2)}},
-    {"BROKEN GRID", 134,36,1, 6,6,4,4, 46,2,42,70, {AC(2,BASS,38,0,1), FM(ORGAN,STAB,78,2,3), SA(BEAT,82), FM(METAL,LEAD,65,3,4)}},
-    {"SUNRISE POP", 122,43,0, 0,0,5,5, 68,2,32,76, {FM(WARM_PAD,PAD,72,5,0), FM(ROUND_BASS,BASS,91,0,0), PL(0,ARP,75,3,3), SA(BEAT,84), FM(SOFT_LEAD,LEAD,82,3,2)}},
-    {"MINIMAL ROOM",124,45,1, 4,1,1,3, 46,2,45,72, {AC(1,BASS,39,0,1), DR(89), FM(CLAV,STAB,70,2,4)}},
-    {"AFTERGLOW",    68,36,0, 0,0,3,2, 90,1,42,80, {FM(SOFT_EP,KEYS,108,5,1), FM(VIBES,LEAD,90,6,3)}}
+    {"ACID ALLEY", 130,38, 0,0,0,3, 38,2,42,68, {AC(1,BASS,42,0,1), DR(86), FM(FM_SOFT_LEAD,LEAD,77,2,4)}},
+    {"METRO FUNK", 112,40,12,1,1,4, 42,1,24,68, {FM(FM_CLAV,STAB,97,2,0), AC(0,BASS,37,0,0), SA(BEAT,83), FM(FM_BRASS,LEAD,73,3,1)}}
 };
 #undef FM
 #undef AC
@@ -58,40 +43,28 @@ static const struct scene scenes[GROOVE_FACTORY_PROJECTS] = {
 #undef SA
 
 /* Kick, backbeat, closed hat, open hat and a small percussion response. */
-static const uint16_t beats[8][5] = {
-    {0x0101,0x1010,0x5555,0x4000,0x0080},
+static const uint16_t beats[2][5] = {
     {0x1111,0x1010,0x4444,0x0400,0x8000},
-    {0x0401,0x1010,0x4545,0x0000,0x8000},
-    {0x0141,0x1010,0x5555,0x4000,0x0080},
-    {0x0101,0x1010,0x0505,0x0000,0x4400},
-    {0x0100,0x0100,0x5555,0x0000,0x4080},
     {0x0841,0x1010,0x5555,0x4000,0x0080},
-    {0x0409,0x1010,0x4545,0x0400,0x2080}
 };
-static const uint16_t bass_masks[6] = {0x1525,0x6d6b,0x0501,0x1101,0x5555,0x4929};
-static const int8_t melodies[6][16] = {
-    {0,-1,2,-1,4,-1,2,1, 0,-1,4,-1,5,4,2,-1},
+static const uint16_t bass_masks[2] = {0x6d6b,0x4929};
+static const int8_t melodies[2][16] = {
     {0,0,-1,4,0,-1,2,0, 5,-1,4,2,-1,0,2,-1},
-    {-1,-1,2,-1,4,-1,-1,2, -1,1,-1,-1,0,-1,-1,-1},
-    {4,-1,-1,-1,2,-1,1,-1, 0,-1,-1,2,5,-1,-1,-1},
-    {0,2,4,5,4,-1,2,-1, 1,2,4,-1,5,4,2,-1},
     {-1,0,-1,2,-1,4,2,-1, 5,-1,4,2,-1,1,0,-1}
 };
 static unsigned bar_root(const struct scene *s, unsigned bar)
 {
-    static const uint8_t progression[4][4] = {{0,7,9,5},{0,8,3,10},{0,9,2,7},{0,5,8,7}};
-    return s->root + progression[s->minor + 2*(s->motif & 1U)][bar];
+    static const uint8_t progression[4] = {0,5,8,7};
+    return s->root + progression[bar];
 }
-static unsigned bar_minor(const struct scene *s, unsigned bar)
+static unsigned bar_minor(unsigned bar)
 {
-    static const uint8_t quality[4][4] = {{0,0,1,0},{1,0,0,0},{0,1,1,0},{1,1,0,0}};
-    return quality[s->minor + 2*(s->motif & 1U)][bar];
+    return bar < 2;
 }
-static FM1_DSP_DATA const char fm_names[FM1_FM_FACTORY_PROGRAMS][11] = {
-    "NEON KEYS ","ORBIT BELL","SOFT ORGAN","ROUND BASS","WARM AIR  ","WOOD REED ",
-    "SOFT EP   ","DRY CLAV  ","FM GUITAR ","MARIMBA   ","VIBES     ","SOFT BRASS",
-    "FM STRINGS","SUB BASS  ","METAL HIT ","SOFT LEAD "
+static FM1_DSP_DATA const char fm_names[3][11] = {
+    "DRY CLAV  ","SOFT BRASS","SOFT LEAD "
 };
+static const uint8_t fm_programs[3] = {7, 11, 15};
 /* Three independently voiced operator pairs: body, colour and transient.
  * Unequal carrier levels avoid three identical full-level voices stacking. */
 /* Pack recipe fields without changing the serialized patch layout. */
@@ -101,22 +74,9 @@ struct fm_voice {
     uint8_t attack, decay, settle, release, body, sustain, mod_attack, mod_release, feedback;
     struct fm_pair pair[3];
 };
-static FM1_DSP_DATA const struct fm_voice voices[FM1_FM_FACTORY_PROGRAMS] = {
-    {96,52,30,62,84,0,99,66,0, {{98,1,7,54,1,0,65,38},{91,1,8,60,1,0,57,58},{79,1,6,48,7,0,80,0}}},
-    {99,50,28,53,70,0,99,62,0, {{96,1,7,58,3,50,59,0},{82,2,7,48,7,0,68,0},{69,3,7,35,11,0,80,0}}},
-    {95,65,45,78,99,99,95,78,0, {{90,1,7,0,1,0,65,0},{87,2,7,0,1,0,65,0},{74,3,7,0,1,0,65,0}}},
-    {97,72,46,82,91,84,99,86,0, {{99,1,7,42,1,0,76,32},{74,2,7,32,1,0,82,20},{0,1,7,0,1,0,80,0}}},
-    {53,47,36,52,96,92,49,55,0, {{90,1,5,42,1,0,55,82},{84,1,9,34,2,0,53,76},{73,2,7,27,1,0,52,78}}},
-    {84,61,46,72,94,89,78,77,1, {{95,1,7,61,2,0,63,86},{82,1,8,38,1,0,68,75},{70,3,7,29,1,0,72,60}}},
-    {94,49,28,60,86,0,96,64,0, {{98,1,7,44,1,0,60,35},{86,1,8,38,3,0,66,20},{72,2,6,31,1,0,72,0}}},
+static FM1_DSP_DATA const struct fm_voice voices[3] = {
     {99,75,47,80,42,0,99,83,1, {{96,1,7,67,1,0,82,18},{81,2,7,55,2,0,86,0},{0,1,7,0,1,0,80,0}}},
-    {97,57,32,66,69,0,99,74,0, {{97,1,7,55,1,0,72,18},{83,2,7,46,3,0,81,0},{66,3,7,38,5,0,85,0}}},
-    {99,67,37,72,34,0,99,81,0, {{98,1,7,60,3,0,85,0},{74,2,7,46,5,0,88,0},{58,3,7,32,7,0,91,0}}},
-    {98,52,25,55,78,0,99,65,0, {{94,1,7,56,4,0,76,0},{76,2,8,39,3,0,81,0},{66,3,6,28,2,0,84,0}}},
     {81,62,42,72,96,90,67,75,1, {{95,1,7,67,1,0,62,90},{84,1,8,46,1,0,65,83},{70,2,6,40,2,0,68,75}}},
-    {61,48,39,54,96,94,57,58,0, {{89,1,5,54,1,0,55,89},{83,1,9,36,2,0,55,83},{72,2,7,30,4,0,58,76}}},
-    {95,72,44,84,96,94,99,86,0, {{99,1,7,0,1,0,80,0},{0,1,7,0,1,0,80,0},{0,1,7,0,1,0,80,0}}},
-    {99,65,40,72,48,0,99,76,0, {{89,1,7,65,7,31,67,0},{70,2,7,58,11,47,73,0},{56,3,7,48,13,79,78,0}}},
     {88,60,40,71,96,90,82,75,1, {{96,1,7,45,1,0,65,83},{80,1,8,31,2,0,70,72},{71,2,6,24,1,0,74,66}}}
 };
 static void demo_voice(uint8_t p[156], unsigned tone)
@@ -138,18 +98,11 @@ static void demo_voice(uint8_t p[156], unsigned tone)
         v[16] = carrier ? pair->level : pair->mod;
         v[18] = carrier ? pair->coarse : pair->ratio;
         v[19] = carrier ? 0 : pair->fine; v[20] = pair->detune;
-        if (tone == ORGAN) {
-            static FM1_DSP_DATA const uint8_t levels[6] = {89,77,84,68,59,52};
-            static FM1_DSP_DATA const uint8_t ratios[6] = {1,2,3,4,6,8};
-            v[16] = levels[op]; v[18] = ratios[op]; v[19] = 0;
-            v[5] = v[6] = 99; v[15] = 1; v[20] = 7;
-        }
     }
     for (unsigned i = 126; i < 130; ++i) p[i] = 99;
     for (unsigned i = 130; i < 134; ++i) p[i] = 50;
-    p[134] = tone == ORGAN ? 31 : 4; p[135] = sound->feedback;
+    p[134] = 4; p[135] = sound->feedback;
     p[136] = 1; p[137] = 28; p[138] = 35; p[141] = 1; p[142] = 4;
-    if (tone == WARM_PAD || tone == STRINGS || tone == REED) { p[139] = 2; p[143] = 2; }
     p[144] = 24; p[155] = 63;
 }
 static void preset(struct groove_preset *p, const struct part *v)
@@ -157,7 +110,7 @@ static void preset(struct groove_preset *p, const struct part *v)
     p->type = v->source; p->volume = v->level; p->modified = 1;
     p->controls.envelope[2] = 100;
     if (v->source == GROOVE_DX7) {
-        demo_voice(p->data, v->tone); p->program = v->tone; p->modified = 0;
+        demo_voice(p->data, v->tone); p->program = fm_programs[v->tone]; p->modified = 0;
     }
     else if (v->source == GROOVE_303) {
         static const uint8_t bass[4][BASS303_NPARAMS] = {
@@ -233,7 +186,7 @@ int groove_factory_build(unsigned index, struct groove_project *p)
         preset(&p->preset[t], v);
         if (t >= s->count) continue;
         for (unsigned bar = 0; bar < 4; ++bar) {
-            unsigned root = bar_root(s, bar), minor = bar_minor(s, bar);
+            unsigned root = bar_root(s, bar), minor = bar_minor(bar);
             for (unsigned i = 0; i < 16; ++i) {
                 struct groove_step *n = &p->step[t][bar * 16 + i];
                 unsigned bit = 1U << i, chord = 0, gate = 7, tie = 0, pitch = root + 24;

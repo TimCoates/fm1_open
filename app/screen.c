@@ -1144,11 +1144,12 @@ static __attribute__((noinline)) void preset_draw(void)
     paint_fill(0, 30, 240, 210, BACK);
     text(8, 42, preset_bank ? "FACTORY PRESETS" : "USER PROJECTS", 1, DIM, BACK);
     number(8, 65, preset_slot + 1, 2, 2, ACCENT, BACK);
-    text(38, 65, "/16", 2, DIM, BACK);
+    text(38, 65, "/", 2, DIM, BACK);
+    number(50, 65, preset_bank ? GROOVE_FACTORY_PROJECTS : GROOVE_PROJECT_SLOTS, 2, 2, DIM, BACK);
     text(8, 97, project_stored_result < 0 ? "READ ERROR" : project_stored, 2, TEXT, BACK);
     text(8, 127, "SELECT / PRESETS LOAD", 1, TEXT, BACK);
     text(8, 148, "PLAY LOAD + RUN   SAVE PROJECT", 1, TEXT, BACK);
-    text(8, 170, "WHITE KEYS 1-16 LOAD DIRECTLY", 1, DIM, BACK);
+    text(8, 170, preset_bank ? "WHITE KEYS 1-2 LOAD DIRECTLY" : "WHITE KEYS 1-16 LOAD DIRECTLY", 1, DIM, BACK);
     text(8, 191, "K1 BANK: USER / FACTORY", 1, DIM, BACK);
     text(8, 213, project_result == GROOVE_PROJECT_EMPTY ? "EMPTY SLOT - CHOOSE ANOTHER" :
          project_result ? "LOAD FAILED - CURRENT KEPT" : "HOME BACK   HOME+SAVE UNDO", 1,
@@ -2075,9 +2076,9 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         goto controls_done;
     }
     if (page == OVERVIEW && !glo_down && controls->encoders[6]) {
-        int current = preset_loaded ? (int)preset_current_slot : controls->encoders[6] > 0 ? -1 : GROOVE_PROJECT_SLOTS;
-        unsigned slot = (unsigned)clamp(current + controls->encoders[6],
-                                        0, GROOVE_PROJECT_SLOTS - 1);
+        unsigned count = preset_current_bank ? GROOVE_FACTORY_PROJECTS : GROOVE_PROJECT_SLOTS;
+        int current = preset_loaded ? (int)preset_current_slot : controls->encoders[6] > 0 ? -1 : (int)count;
+        unsigned slot = (unsigned)clamp(current + controls->encoders[6], 0, (int)count - 1);
         if (!preset_loaded || slot != preset_current_slot) {
             struct groove_view view = {0}; groove_get_view(track, cursor, &view);
             preset_slot = slot; preset_bank = preset_current_bank; preset_refresh();
@@ -2089,10 +2090,11 @@ static int apply_controls(const struct fm1_controls *controls, uint32_t now,
         play_handled = 1;
         int delta = controls->encoders[0] + controls->encoders[6];
         unsigned bank = (unsigned)clamp((int)preset_bank + controls->encoders[2], 0, 1);
-        unsigned slot = (unsigned)clamp((int)preset_slot + delta, 0, GROOVE_PROJECT_SLOTS - 1);
+        unsigned count = bank ? GROOVE_FACTORY_PROJECTS : GROOVE_PROJECT_SLOTS;
+        unsigned slot = (unsigned)clamp((int)preset_slot + delta, 0, (int)count - 1);
         unsigned load = 0, start = 0;
         for (unsigned i = 0; i < 16; ++i)
-            if ((key_down & ~blocked_keys) & (1U << white_keys[i])) {
+            if (i < count && ((key_down & ~blocked_keys) & (1U << white_keys[i]))) {
                 struct groove_view view = {0}; groove_get_view(track, cursor, &view);
                 slot = i; load = 1; start = view.playing;
             }
@@ -2697,7 +2699,7 @@ void groove_screen_mmc(unsigned command)
 #ifdef FM1_HOST_TEST
 int groove_screen_preset(unsigned slot)
 {
-    if (slot >= GROOVE_PROJECT_SLOTS) return GROOVE_PROJECT_INVALID;
+    if (slot >= GROOVE_FACTORY_PROJECTS) return GROOVE_PROJECT_INVALID;
     struct groove_view view = {0}; groove_get_view(track, cursor, &view);
     preset_slot = slot; preset_bank = 1; preset_refresh();
     return preset_load(view.playing, fm1_millis());

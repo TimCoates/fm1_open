@@ -67,7 +67,10 @@ jobs:
             if (Test-Path -LiteralPath $log) {
               $logInfo = Get-Item -LiteralPath $log
               Write-Host ("Installer log: {0:N0} bytes, last updated {1:HH:mm:ss}" -f $logInfo.Length, $logInfo.LastWriteTime)
-              Get-Content -LiteralPath $log -Tail 1 | ForEach-Object { Write-Host "Installer: $_" }
+              $lastLogLine = @(Get-Content -LiteralPath $log -Tail 1)
+              if ($lastLogLine.Count -gt 0) {
+                Write-Host "Inno Setup log last line ($log): $($lastLogLine[0])"
+              }
             }
             if ($timer.Elapsed.TotalSeconds -ge $timeoutSeconds) {
               Stop-Process -Id $process.Id -Force

@@ -30,15 +30,80 @@ jobs:
           path: C:\JL\pi32
           key: jieli-pi32-2.5.3-windows
 
-      - name: Install and initialize Code::Blocks
+      - name: Restore Code::Blocks cache
+        id: codeblocks-cache
         if: steps.jieli-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            C:\Program Files\CodeBlocks
+            build/tools/codeblocks-25.03mingw-setup.exe
+          key: codeblocks-25.03-windows-x64
+
+      - name: Download Code::Blocks installer
+        if: steps.jieli-cache.outputs.cache-hit != 'true' && steps.codeblocks-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          Write-Host 'Installing Code::Blocks 25.03 prerequisite.'
-          & choco.exe install codeblocks --version 25.3.0 --yes --no-progress
+          $directory = Join-Path $env:GITHUB_WORKSPACE 'build\tools'
+          New-Item -ItemType Directory -Path $directory -Force | Out-Null
+          $installer = Join-Path $directory 'codeblocks-25.03mingw-setup.exe'
+          $url = 'https://sourceforge.net/projects/codeblocks/files/Binaries/25.03/Windows/codeblocks-25.03mingw-setup.exe/download'
+          $expected = '8712227526eb3bb26c90dd5c78301b3fa32bf5869a43294bbf4e9c5512c52792'
+          Write-Host "Downloading Code::Blocks 25.03 from $url"
+          & curl.exe --fail --location --retry 2 --retry-delay 5 --connect-timeout 30 --max-time 300 --progress-bar --show-error --output $installer $url
           if ($LASTEXITCODE -ne 0) {
-            throw "Code::Blocks installation failed with Chocolatey exit code $LASTEXITCODE."
+            throw "Code::Blocks download failed with curl exit code $LASTEXITCODE."
+          }
+          $actual = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $expected) {
+            throw "Code::Blocks installer SHA-256 mismatch: expected $expected, got $actual."
+          }
+          $download = Get-Item -LiteralPath $installer
+          Write-Host ("Verified Code::Blocks installer: {0:N1} MiB; SHA-256 {1}" -f ($download.Length / 1MB), $actual)
+
+      - name: Install Code::Blocks
+        if: steps.jieli-cache.outputs.cache-hit != 'true' && steps.codeblocks-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:GITHUB_WORKSPACE 'build\tools\codeblocks-25.03mingw-setup.exe'
+          $codeblocks = 'C:\Program Files\CodeBlocks\codeblocks.exe'
+          if (!(Test-Path -LiteralPath $installer -PathType Leaf)) {
+            throw "Verified Code::Blocks installer not found: $installer"
+          }
+          Write-Host 'Running the verified Code::Blocks installer silently.'
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          $timeoutSeconds = 600
+          while (!$process.WaitForExit(30000)) {
+            $process.Refresh()
+            Write-Host ("Code::Blocks setup still running: elapsed {0:mm\:ss}, CPU {1:N1}s, working set {2:N0} MiB" -f
+              $timer.Elapsed, $process.TotalProcessorTime.TotalSeconds, ($process.WorkingSet64 / 1MB))
+            if ($timer.Elapsed.TotalSeconds -ge $timeoutSeconds) {
+              Stop-Process -Id $process.Id -Force
+              throw "Code::Blocks installation exceeded the $timeoutSeconds-second timeout."
+            }
+          }
+          if ($process.ExitCode -ne 0) {
+            throw "Code::Blocks installer failed with exit code $($process.ExitCode)."
+          }
+          if (!(Test-Path -LiteralPath $codeblocks -PathType Leaf)) {
+            throw "Code::Blocks installer completed but did not create $codeblocks."
+          }
+          Write-Host "Code::Blocks installed at $codeblocks."
+
+      - name: Initialize Code::Blocks
+        if: steps.jieli-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CODEBLOCKS_CACHE_HIT: ${{ steps.codeblocks-cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:CODEBLOCKS_CACHE_HIT -eq 'true') {
+            Write-Host 'Using cached Code::Blocks installation and installer.'
+          } else {
+            Write-Host 'Using newly installed Code::Blocks.'
           }
           $codeblocks = 'C:\Program Files\CodeBlocks\codeblocks.exe'
           if (!(Test-Path -LiteralPath $codeblocks)) {
@@ -82,6 +147,15 @@ jobs:
             throw "Code::Blocks created an empty user configuration: $configFile"
           }
           Write-Host ("Code::Blocks user configuration initialized: {0} ({1:N0} bytes)" -f $config.FullName, $config.Length)
+
+      - name: Save Code::Blocks cache
+        if: steps.jieli-cache.outputs.cache-hit != 'true' && steps.codeblocks-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            C:\Program Files\CodeBlocks
+            build/tools/codeblocks-25.03mingw-setup.exe
+          key: codeblocks-25.03-windows-x64
 
       - name: Download JieLi toolchain installer
         if: steps.jieli-cache.outputs.cache-hit != 'true'

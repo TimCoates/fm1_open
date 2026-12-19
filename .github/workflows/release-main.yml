@@ -23,23 +23,33 @@ jobs:
           path: build/tools/wasi-sdk-27.0-x86_64-windows
           key: wasi-sdk-27-windows
 
+      - name: Cache JieLi toolchain
+        uses: actions/cache@v4
+        with:
+          path: C:\JL\pi32
+          key: jieli-pi32-2.5.3-windows
+
       - name: Install JieLi toolchain
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $installer = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-2.5.3.exe'
-          try {
-            Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile $installer
-            $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
-            if ($process.ExitCode -ne 0) {
-              throw "JieLi toolchain installer failed with exit code $($process.ExitCode)."
-            }
-          } finally {
-            if (Test-Path -LiteralPath $installer) {
-              Remove-Item -LiteralPath $installer
-            }
-          }
           $toolchain = 'C:\JL\pi32'
+          if (!(Test-Path -LiteralPath (Join-Path $toolchain 'bin\clang.exe'))) {
+            $installer = Join-Path $env:RUNNER_TEMP 'jieli-toolchain-2.5.3.exe'
+            try {
+              Invoke-WebRequest -Uri 'https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe' -OutFile $installer
+              $process = Start-Process -FilePath $installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -Wait -PassThru
+              if ($process.ExitCode -ne 0) {
+                throw "JieLi toolchain installer failed with exit code $($process.ExitCode)."
+              }
+            } finally {
+              if (Test-Path -LiteralPath $installer) {
+                Remove-Item -LiteralPath $installer
+              }
+            }
+          } else {
+            Write-Host 'Using cached JieLi toolchain.'
+          }
           if (!(Test-Path -LiteralPath (Join-Path $toolchain 'bin\clang.exe'))) {
             throw 'JieLi toolchain installation did not create C:\JL\pi32\bin\clang.exe.'
           }

@@ -30,6 +30,41 @@ jobs:
           path: C:\JL\pi32
           key: jieli-pi32-2.5.3-windows
 
+      - name: Install and initialize Code::Blocks
+        if: steps.jieli-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Write-Host 'Installing Code::Blocks 25.03 prerequisite.'
+          & choco.exe install codeblocks --version 25.3.0 --yes --no-progress
+          if ($LASTEXITCODE -ne 0) {
+            throw "Code::Blocks installation failed with Chocolatey exit code $LASTEXITCODE."
+          }
+          $codeblocks = 'C:\Program Files\CodeBlocks\codeblocks.exe'
+          if (!(Test-Path -LiteralPath $codeblocks)) {
+            throw "Code::Blocks executable not found at $codeblocks."
+          }
+          $version = (Get-Item -LiteralPath $codeblocks).VersionInfo.ProductVersion
+          Write-Host "Code::Blocks $version installed. Launching once to initialize its user configuration."
+          $process = Start-Process -FilePath $codeblocks -PassThru
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          while (!$process.HasExited -and $process.MainWindowHandle -eq 0 -and $timer.Elapsed.TotalSeconds -lt 60) {
+            Start-Sleep -Seconds 1
+            $process.Refresh()
+          }
+          if ($process.HasExited -or $process.MainWindowHandle -eq 0) {
+            if (!$process.HasExited) {
+              Stop-Process -Id $process.Id -Force
+            }
+            throw 'Code::Blocks did not open a main window within 60 seconds.'
+          }
+          Write-Host 'Code::Blocks opened; requesting a graceful close.'
+          if (!$process.CloseMainWindow() -or !$process.WaitForExit(30000)) {
+            Stop-Process -Id $process.Id -Force
+            throw 'Code::Blocks did not close within 30 seconds.'
+          }
+          Write-Host ("Code::Blocks initialized and closed successfully in {0:N0} seconds." -f $timer.Elapsed.TotalSeconds)
+
       - name: Download JieLi toolchain installer
         if: steps.jieli-cache.outputs.cache-hit != 'true'
         shell: pwsh

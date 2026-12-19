@@ -57,8 +57,6 @@ For a local firmware build without a distribution source URL, run `./sdk/Build.p
 
 The web version builds from the included C sources. Its first build downloads WASI SDK 27; set `FM1_WASI_SDK` to reuse an installation. Outputs are `build/preview/index.html`, `build/dx7/generated/FM1_ZYOBYTE_OPEN.fwsc` and `build/zyobyte-web/FM1-Zyobyte-Open-Source.html`.
 
-Each push to `main` also runs the Windows package build in GitHub Actions and publishes the generated `.fwsc` as a prerelease tagged with that commit's full SHA.
-
 The [per-track tuning API](app/instrument.h) supports custom tuning; a dedicated tuning editor is not included.
 
 ## License

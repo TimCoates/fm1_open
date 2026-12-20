@@ -1,0 +1,35 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build web preview",
+      "type": "shell",
+      "command": "${workspaceFolder}\\build.bat",
+      "args": ["--web"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "FM1_SOURCE_URL": "https://github.com/TimCoates/fm1_open",
+          "FM1_PI32_TOOLCHAIN": "C:\\JL\\pi32"
+        }
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Build package",
+      "type": "shell",
+      "command": "${workspaceFolder}\\build.bat",
+      "args": ["--package"],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "FM1_SOURCE_URL": "https://github.com/TimCoates/fm1_open",
+          "FM1_PI32_TOOLCHAIN": "C:\\JL\\pi32"
+        }
+      },
+      "group": "build",
+      "problemMatcher": []
+    }
+  ]
+}

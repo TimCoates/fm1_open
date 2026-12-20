@@ -53,6 +53,8 @@ $env:FM1_PI32_TOOLCHAIN = 'C:\JL\pi32'
 .\build.bat --package
 ~~~
 
+In VS Code, run **Terminal → Run Task** and choose **Build web preview** or **Build package**.
+
 For a local firmware build without a distribution source URL, run `./sdk/Build.ps1 -FirmwareOnly -Toolchain 'C:\JL\pi32'`. A moving GitHub `tree/main` page is not a matching source archive for distribution.
 
 The web version builds from the included C sources. Its first build downloads WASI SDK 27; set `FM1_WASI_SDK` to reuse an installation. Outputs are `build/preview/index.html`, `build/dx7/generated/FM1_ZYOBYTE_OPEN.fwsc` and `build/zyobyte-web/FM1-Zyobyte-Open-Source.html`.

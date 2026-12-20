@@ -1,0 +1,40 @@
+## Feature: Per-Track 64-Step Sections & Chain Sequencer (FM-1 Open)
+
+### Goal
+Add multiple sections (e.g., A, B, C, D...) to each of the 8 tracks, plus a programmable chain/playlist that controls section playback order—supporting:
+- Default single-section loop: `A, A, A` (or `A` repeated)
+- Play A 'n' times, then B
+- Alternating sequences: `A, B, A, B`
+- Advance-and-hold / latch repeats: `A, B, B, B` (or `A` -> `B` looping `B`)
+
+Two sections is the minimum goal, but 3 or more (A, B, C) is preferred if this can be achieved within the memory constraints.
+In order to free required memory, the following features can be sacrificed if necessary.
+- Built in demo tracks, currently there are 16, reduce as necessary, keeping a minimum of two.
+- If more space is needed, the provided samples can be removed (along with the engine to play back Samples).
+
+### Data Model & Playback Semantics
+- Keep each track's step buffer able to be selected as 16, 32, 48 or 64 steps, with 16 step 'pages'.
+- Assume the size of A and B (and C, D etc if more than two sections) are all the same (16,32,48 or 64).
+- Section transitions must occur on clean 16 step 'page' boundaries, i.e. at the end of the 16,32,48 or 64 steps.
+- **Edit target vs. play target:** Decouple *section currently playing* from *section being edited*.
+
+### Firmware & Memory Constraints
+- Respect existing RAM/flash budgets and static allocation conventions on the AC791N firmware; avoid heap churn inside the audio/tick ISR.
+- Ideally keep save/load/backup serialization backward-compatible with existing 8x64 project files (defaulting missing sections/chains to single-section `A` loop), but sacrifice this if necessary.
+- Respect the `libfm1_engine.a` binary boundary: implement section indexing, chain traversal, and scheduling in the GPL app/sequencer layer.
+
+### UX & Controls
+- Quick section selector (`A`/`B`/...) of the section to edit, using K1,K2, K3 or K4 when editing a track.
+- Simple setting of number of times to repeat a section, using K1,K2, K3 or K4 when editing a track.
+- Add / remove section (e.g., Add Section, Remove `B`), within the SEQ long press menu.
+- Copy/duplicate section (e.g., `A -> B`), within the SEQ long press menu.
+- Clear visual indicator showing both **queued/next** section and **active** section.
+
+### Deliverables
+1. Implement the section + chain data structures, tick advancement logic, and persistence.
+2. Wire minimal UI/MIDI/workbench controls.
+3. Add unit tests (or a host-side harness) covering `A,A,A`, `A,A,B,B,A,A,B,B`, `A,B,A,B`, `A,B,B,B`, empty/short chains, and mid-bar edits.
+Quick decisions to add if you want fewer follow-up questions
+
+Adding B clones A by default.
+Set a maximum chain of 16 sections per track.

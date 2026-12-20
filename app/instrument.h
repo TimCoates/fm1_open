@@ -10,6 +10,8 @@
 enum {
     GROOVE_TRACKS = 8,
     GROOVE_STEPS = 64,
+    NUM_SECTIONS = 3,
+    GROOVE_CHAIN_SLOTS = 16,
     GROOVE_VOICES = 8,
     GROOVE_303_VOICES = BASS303_VOICES,
     GROOVE_DRUMS = 11,
@@ -51,6 +53,16 @@ struct groove_sequence_options {
     uint8_t chord[GROOVE_CHORDS][8]; /* count, then positive offsets from root */
     struct groove_parameter_lock lock[GROOVE_LOCKS]; /* track 255: unused */
 };
+enum { GROOVE_CHAIN_SINGLE_LOOP, GROOVE_CHAIN_LOOP, GROOVE_CHAIN_HOLD_LAST };
+struct groove_project_sections {
+    struct groove_step step[NUM_SECTIONS - 1][GROOVE_TRACKS][GROOVE_STEPS];
+    struct groove_parameter_lock lock[NUM_SECTIONS - 1][GROOVE_TRACKS][GROOVE_LOCKS];
+    uint8_t section_count[GROOVE_TRACKS];
+    uint8_t chain_count[GROOVE_TRACKS];
+    uint8_t chain_mode[GROOVE_TRACKS];
+    uint8_t chain_section[GROOVE_TRACKS][GROOVE_CHAIN_SLOTS];
+    uint8_t chain_repeats[GROOVE_TRACKS][GROOVE_CHAIN_SLOTS];
+};
 /* Per-track tuning: whole-cent offsets from 12-TET, -127..+127, indexed by
  * absolute pitch class (MIDI note % 12, C = 0). `main` applies normally; `alt`
  * applies to notes flagged alt: a melodic step with GROOVE_STEP_ALT (bit 13)
@@ -79,6 +91,7 @@ struct groove_view {
     uint16_t tempo;
     struct groove_step step;
     uint64_t active_steps;
+    uint8_t edit_section, active_section, next_section, chain_position, chain_length, chain_mode;
 };
 static inline unsigned groove_channel(unsigned track) { return track == 7 ? 9U : track; }
 
@@ -161,8 +174,7 @@ struct groove_fm_controls {
 void groove_lfo_copy(unsigned track, uint8_t values[4]);
 void groove_lfo_edit(unsigned track, unsigned parameter, int delta);
 unsigned groove_lfo_rate(unsigned value); /* Hundredths of Hz, 5..2000. */
-/* Version-4 little-endian project: values only, never DSP state or pointers.
- * A full eight-track snapshot fits one 4 KiB Flash sector. */
+/* Project snapshots contain values only, never DSP state or pointers. */
 struct groove_preset {
     uint8_t type, volume, program, modified;
     struct groove_fm_controls controls;
@@ -182,15 +194,18 @@ struct groove_project {
     /* Per track: rate/direction/range/gate (two bits each); swing (0..50),
      * Hold (bit 6), enable (bit 7). No held notes or playback state. */
     uint8_t arp[GROOVE_TRACKS][2];
+    struct groove_project_sections sections;
 };
-_Static_assert(sizeof(struct groove_project) == 4064, "project v4 layout");
+_Static_assert(sizeof(struct groove_project_sections) == 5400, "three-section project extension");
+_Static_assert(sizeof(struct groove_project) == 9464, "three-section project layout");
 /* Arrangement snapshots include dormant rows; raw capture still exports the
  * actual Play timbre. Tuning follows the same selective transaction boundary. */
 int groove_arrangement_capture(struct groove_project *p);
 int groove_arrangement_tuning_capture(struct groove_tuning t[GROOVE_TRACKS]);
 int groove_arrangement_tuning_apply(const struct groove_tuning t[GROOVE_TRACKS]);
 
-enum { GROOVE_PROJECT_SLOTS = 16, GROOVE_PROJECT_BYTES = 4064,
+enum { GROOVE_PROJECT_SLOTS = 8, GROOVE_LEGACY_PROJECT_SLOTS = 16,
+       GROOVE_PROJECT_BASE_BYTES = 4064, GROOVE_PROJECT_BYTES = sizeof(struct groove_project),
        GROOVE_PROJECT_LEGACY_BYTES = 4048 };
 /* Optional tuning block after an exported/imported project: magic 'FM1T'
  * (0x54314d46, little-endian), 8 x 24 B tables, then ~CRC-32 of the first 196
@@ -316,6 +331,36 @@ void groove_sequence_replace(unsigned track, unsigned first, const struct groove
 void groove_sequence_read(unsigned track, unsigned first, struct groove_step *cells, unsigned count);
 void groove_sequence_options_copy(struct groove_sequence_options *options);
 void groove_sequence_options_set(const struct groove_sequence_options *options);
+void groove_sections_init(void);
+void groove_sections_poll(void);
+void groove_sections_get_view(unsigned track, unsigned step, unsigned follow_playback,
+                              struct groove_view *view);
+uint64_t groove_sections_drum_steps(unsigned track, unsigned drum, unsigned follow_playback);
+unsigned groove_sections_edit(unsigned track);
+int groove_sections_edit_step(unsigned track, unsigned step, struct groove_step *value);
+int groove_sections_edit_set(unsigned track, unsigned section);
+unsigned groove_sections_count(unsigned track);
+int groove_sections_add(unsigned track);
+int groove_sections_remove(unsigned track);
+int groove_sections_copy(unsigned track);
+unsigned groove_sections_chain_count(unsigned track);
+unsigned groove_sections_chain_section(unsigned track, unsigned slot);
+unsigned groove_sections_chain_repeats(unsigned track, unsigned slot);
+unsigned groove_sections_chain_mode(unsigned track);
+int groove_sections_chain_edit(unsigned track, unsigned slot, int section_delta,
+                               int repeat_delta, int mode_delta);
+int groove_sections_chain_remove(unsigned track, unsigned slot);
+int groove_sections_chain_insert(unsigned track, unsigned slot);
+unsigned groove_sections_take_error(unsigned track);
+unsigned groove_sections_step_setting(unsigned track, unsigned step, unsigned setting);
+int groove_sections_step_setting_edit(unsigned track, unsigned step, unsigned setting, int delta);
+void groove_sections_sequence_edit(unsigned track, unsigned step, unsigned note, unsigned velocity);
+int groove_sections_edit_begin(unsigned track);
+void groove_sections_edit_end(unsigned track);
+void groove_sections_project_defaults(struct groove_project *project);
+int groove_sections_project_valid(const struct groove_project *project);
+void groove_sections_project_capture(struct groove_project *project);
+void groove_sections_project_restore(const struct groove_project *project);
 unsigned groove_sequence_count_in(void);
 unsigned groove_sequence_rewound(void);
 FM1_DSP_CODE unsigned groove_sequence_record_position(unsigned track);
@@ -323,9 +368,10 @@ void groove_sequence_keep_transport(unsigned restore);
 unsigned groove_lock_parameter_count(unsigned track);
 const char *groove_lock_parameter_name(unsigned track, unsigned parameter);
 struct groove_project *groove_project_scratch(void); /* control-only, transient */
-/* Project sectors stay at 0..68 KiB; a single shared 456 KiB sample bank follows. */
-enum { GROOVE_SAMPLE_OFFSET = 69632, GROOVE_SAMPLE_BYTES = 466944,
-       GROOVE_FLASH_BYTES = GROOVE_SAMPLE_OFFSET + GROOVE_SAMPLE_BYTES };
+/* Eight three-sector projects and shared transaction staging precede samples. */
+enum { GROOVE_PROJECT_STORAGE_SECTORS = 28, GROOVE_PROJECT_STAGING_SECTOR = 24,
+       GROOVE_SAMPLE_OFFSET = GROOVE_PROJECT_STORAGE_SECTORS * 4096,
+       GROOVE_FLASH_BYTES = 532480, GROOVE_SAMPLE_BYTES = GROOVE_FLASH_BYTES - GROOVE_SAMPLE_OFFSET };
 /* Five final sectors hold the four DX7 banks and tuning/session preferences.
  * New sample transfers stop before them. Larger legacy banks stay readable;
  * writes to overlapping extension storage are rejected before erasing Flash. */

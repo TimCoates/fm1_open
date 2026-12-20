@@ -234,5 +234,6 @@ int groove_factory_build(unsigned index, struct groove_project *p)
             }
         }
     }
-    return groove_project_valid(p) ? 0 : GROOVE_PROJECT_INVALID;
+    groove_sections_project_defaults(p);
+    return groove_project_valid(p) && groove_sections_project_valid(p) ? 0 : GROOVE_PROJECT_INVALID;
 }

@@ -11,6 +11,7 @@ Use the workbench to update firmware, preview the instrument and manage projects
 - **DX7 library:** 128 voices in four groups of 32, with the M-VAVE FM1 original V15 factory voices and order. Saved user banks take priority. DX7 single-voice and 32-voice bank SysEx import/export is supported; extension parameters are not handled. Changing the library does not change patches already saved in projects.
 - **Track roles:** on SEQ **8/8 TRACK ROLE**, K1 selects NORMAL, PLAY or OFF; K2 selects input MIDI channel 1–16. PLAY retains the track's timbre and held notes across project changes. MUTE/SOLO use the existing controls, with independent NORMAL and PLAY solo groups. PLAY timbre edits are not saved with projects: export a timbre file, or save DX7 voices to the independent library.
 - **Step recording:** with the track set to NORMAL, press REC while stopped and play notes. Releasing all played keys advances to the next step, including DRUM 808 and SAMPLER. Overlapping notes share a step; during playback, REC records in time. PLAY tracks are for live performance and do not record notes.
+- **Sections and chains:** each track has A, B and C sections with the existing 16/32/48/64-step loop length shared by its sections. New sections clone the selected section. On SEQ **9/9 SECTIONS / CHAIN**, K1 selects the edit section, K2 the chain slot, K3 the slot's section, and K4 its repeat count (1–16). The long-press SEQ menu adds, removes and copies sections, inserts/removes chain slots, and cycles SINGLE, LOOP and HOLD modes. Active and next sections are shown while playing; transitions occur at the end of the configured loop.
 - **Tempo and delay:** internal tempo is 30–300 BPM. Tap Tempo is available on the workbench, with SEQ on the FX DELAY page, or with HOME held while tapping SEQ elsewhere. Delay supports tempo synchronization and fixed times of about 30–2040 ms.
 
 ## MIDI
@@ -29,9 +30,13 @@ V13 can update to V14. The workbench supports returning to original V15 and migr
 
 Firmware switching does not make project and sample formats interchangeable. Keep exported backups for rollback. Older firmware may not support V14 track preferences, the independent voice library or synchronized/extended delay settings.
 
+The three-section project format is not compatible with older project records. Updating replaces the previous project/sample Flash layout; export projects and back up samples before installing it.
+
 To back up the independent voice library, read and export groups A–D separately. Project files do not contain sample audio. Restore custom samples from their sample bank backup; writing the built-in sample bank replaces the current samples.
 
-The eight sample slots share about 19.55 seconds of new sample storage. Existing larger banks remain readable; they may need to be backed up and reduced before writing the independent DX7 library.
+The eight sample slots share about 17.4 seconds of new sample storage. Back up existing samples before updating because the sample Flash offset changes. Banks larger than the writable limit remain readable at the new offset and may need to be reduced before writing the independent DX7 library.
+
+The three-section build adds 13,568 bytes of static BSS versus the single-section baseline; runtime heap is 234,348 bytes (minimum required: 49,152). Each added section stores 2,048 bytes of step data and 512 bytes of parameter locks per eight-track project, plus the same 2,560 bytes in the runtime section buffers. The serialized project grows from 4,064 to 9,464 bytes and uses three 4 KiB sectors. Eight save slots are retained. The sample region is reduced by 49,152 bytes to fit the firmware image and new records.
 
 ## Build
 

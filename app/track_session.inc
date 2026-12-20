@@ -58,6 +58,7 @@ int groove_arrangement_capture(struct groove_project *p)
     int r = groove_project_capture(p);
     if (r) { SESSION_RESUME(); return r; }
     groove_sequence_copy(p);
+    groove_sections_project_capture(p);
     for (unsigned t = 0; t < GROOVE_TRACKS; ++t) if (dormant[t]) {
         uint8_t pages = p->preset[t].sequence_pages;
         p->preset[t] = dormant[t]->preset; p->preset[t].sequence_pages = pages;

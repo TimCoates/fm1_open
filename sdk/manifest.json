@@ -4,8 +4,8 @@
     "toolchain":  "JieLi Windows 2.5.3 (PI32v2 clang 4.0.1 r3)",
     "library_format":  "Native archives: ELF32 PI32v2, no LLVM bitcode or DWARF.",
     "files":  {
-                  "sdk/Build.ps1":  "1ebaee5b92cfde5f74d99e73c7b7a74c5d041cdbea8d0488b7de069ff8174060",
-                  "sdk/Package.cs":  "1073026536b64f0d90a60f1a4229703a7fd8d2eaefee2310d8161a4dabdbe2dd",
+                  "sdk/Build.ps1":  "55e86b8e79c0ece135dc48f948bc64df4249225d62ee73ac2298cc531485edb8",
+                  "sdk/Package.cs":  "4674478177cf85fcc08fc8cb3ef4cf9d253969bd3bf64d927388e17808697062",
                   "sdk/Samples.js":  "c3ed443e996ffb84c8efa1f8cf87a8d031b30346ba5fb6c2d90635fafb51a3db",
                   "sdk/Simulator.js":  "f7ae09fd4edcac9927a9263bf6eb2c68849ad26f97585da882ec444b2f6795df",
                   "sdk/Update.html.in":  "573b4751eff2ce66965cdd706622dc55a7c9226a1bf954d4685f08fb53252826",

@@ -10,16 +10,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* One sector per project, plus one shared staging sector. Device settings fit
- * after the last slot's project; changing settings preserves that project.
- * A replacement commits in staging before its destination is erased. Before
- * reusing staging, finish that copy. Reads can recover directly from staging;
- * boot never writes or starts a BLE connection. This is not a backup bank. */
+/* Three sectors per project preserve the full multi-section pattern and its
+ * chain. Three shared sectors stage replacements; settings remain separate. */
 enum { PROJECT_MAGIC = 0x36504d46U, SETTINGS_MAGIC = 0x36534d46U,
        V5_PROJECT_MAGIC = 0x35504d46U, V5_SETTINGS_MAGIC = 0x35534d46U,
        LEGACY_PROJECT_MAGIC = 0x34504d46U, LEGACY_SETTINGS_MAGIC = 0x34534d46U,
-       SETTINGS_SECTOR = GROOVE_PROJECT_SLOTS - 1, STAGING_SECTOR = GROOVE_PROJECT_SLOTS,
-       USER_BYTES = (GROOVE_PROJECT_SLOTS + 1) * FM1_FLASH_SECTOR_BYTES };
+       PROJECT_SECTORS = 3, SETTINGS_SECTOR = GROOVE_PROJECT_STORAGE_SECTORS - 1,
+       STAGING_SECTOR = GROOVE_PROJECT_STAGING_SECTOR,
+       USER_BYTES = GROOVE_PROJECT_STORAGE_SECTORS * FM1_FLASH_SECTOR_BYTES };
 struct header { uint32_t magic, generation, target, crc, commit; };
 /* Device preferences are independent of project editing and undo. */
 struct settings { uint8_t role, clock, slot, radio_off; struct groove_midi_config midi; };
@@ -28,8 +26,7 @@ static struct record {
     struct groove_project project;
     struct settings settings;
 } record;
-_Static_assert(sizeof record == 4096, "single-sector project record");
-_Static_assert(sizeof record <= FM1_FLASH_SECTOR_BYTES, "one record per sector");
+_Static_assert(sizeof record <= PROJECT_SECTORS * FM1_FLASH_SECTOR_BYTES, "project record fits three sectors");
 static struct settings settings;
 static char project_name[12] = {'U', 'N', 'T', 'I', 'T', 'L', 'E', 'D', ' ', ' ', ' ', ' '};
 static unsigned restore_pending, role_pending, settings_dirty;
@@ -84,20 +81,20 @@ static int read_sector(unsigned sector)
     if (r)
         return r;
     const struct header *h = &record.header;
-    unsigned legacy = h->magic == LEGACY_PROJECT_MAGIC || h->magic == LEGACY_SETTINGS_MAGIC;
-    unsigned v5 = h->magic == V5_PROJECT_MAGIC || h->magic == V5_SETTINGS_MAGIC;
-    unsigned project = h->magic == PROJECT_MAGIC || h->magic == LEGACY_PROJECT_MAGIC || h->magic == V5_PROJECT_MAGIC;
-    if ((!project && h->magic != SETTINGS_MAGIC && h->magic != LEGACY_SETTINGS_MAGIC && h->magic != V5_SETTINGS_MAGIC) || h->commit ||
-        h->target >= GROOVE_PROJECT_SLOTS ||
-        (sector != STAGING_SECTOR && h->target != sector) ||
-        (!project && h->target != SETTINGS_SECTOR))
+    unsigned project = h->magic == PROJECT_MAGIC;
+    unsigned settings_record = h->magic == SETTINGS_MAGIC;
+    if ((!project && !settings_record) || h->commit ||
+        (project && h->target >= GROOVE_PROJECT_SLOTS) ||
+        (settings_record && h->target != SETTINGS_SECTOR) ||
+        (sector != STAGING_SECTOR &&
+         sector != (project ? h->target * PROJECT_SECTORS : SETTINGS_SECTOR)))
         return GROOVE_PROJECT_EMPTY;
-    unsigned bytes = legacy ? GROOVE_PROJECT_LEGACY_BYTES : sizeof record.project;
     if (project)
-        r = fm1_flash_read(address + sizeof record.header, &record.project, bytes);
+        r = fm1_flash_read(address + sizeof record.header, &record.project, sizeof record.project);
     if (!r)
-        r = fm1_flash_read(address + sizeof record.header + bytes,
-                           &record.settings, legacy || v5 ? 4 : sizeof record.settings);
+        r = fm1_flash_read(address + (project ? sizeof record.header + sizeof record.project
+                                              : sizeof record.header),
+                           &record.settings, sizeof record.settings);
     if (r)
         return r;
     const struct settings *s = &record.settings;
@@ -105,35 +102,25 @@ static int read_sector(unsigned sector)
         s->slot >= GROOVE_PROJECT_SLOTS || (s->radio_off & ~GROOVE_RADIO_ALL) ||
         (h->target != SETTINGS_SECTOR && (s->role || s->clock || s->slot || s->radio_off)))
         return GROOVE_PROJECT_EMPTY;
-    if (legacy || v5) {
-        if (h->target == SETTINGS_SECTOR) groove_midi_defaults(&record.settings.midi);
-        else memset(&record.settings.midi, 0, sizeof record.settings.midi);
-    } else if (!groove_midi_config_valid(&s->midi)) return GROOVE_PROJECT_EMPTY;
+    if (!groove_midi_config_valid(&s->midi)) return GROOVE_PROJECT_EMPTY;
     if (h->target != SETTINGS_SECTOR) {
         static const struct groove_midi_config zero;
         if (memcmp(&s->midi, &zero, sizeof zero)) return GROOVE_PROJECT_EMPTY;
     }
-    if (project && legacy) {
-        if (record.project.sequence.version != 3) return GROOVE_PROJECT_EMPTY;
-        record.project.sequence.version = 4;
-        groove_project_arp_defaults(&record.project);
-    }
-    if (project && !groove_project_valid(&record.project)) return GROOVE_PROJECT_EMPTY;
-    /* Verify the old CRC before migration. Normalize only in RAM; the next
-     * explicit save/settings write uses the new record and staging protocol. */
-    if (legacy || v5) {
-        record.header.magic = project ? PROJECT_MAGIC : SETTINGS_MAGIC;
-        record.header.crc = checksum();
-    }
+    if (project && (!groove_project_valid(&record.project) ||
+                    !groove_sections_project_valid(&record.project)))
+        return GROOVE_PROJECT_EMPTY;
     return 0;
 }
 static int latest(unsigned target, unsigned *sector, uint32_t *generation)
 {
-    if (fm1_flash_size() < USER_BYTES || target > SETTINGS_SECTOR)
+    if (fm1_flash_size() < USER_BYTES ||
+        (target >= GROOVE_PROJECT_SLOTS && target != SETTINGS_SECTOR))
         return FM1_FLASH_UNAVAILABLE;
     unsigned found = 0;
     for (unsigned i = 0; i < 2; ++i) {
-        unsigned s = i ? STAGING_SECTOR : target;
+        unsigned s = i ? STAGING_SECTOR :
+            target == SETTINGS_SECTOR ? SETTINGS_SECTOR : target * PROJECT_SECTORS;
         int r = read_sector(s);
         if (r < 0)
             return r;
@@ -428,12 +415,18 @@ static int program_record(unsigned sector)
 {
     uint32_t address = sector * FM1_FLASH_SECTOR_BYTES;
     record.header.commit = ~0U;
-    int r = fm1_flash_erase(address);
+    unsigned project = record.header.magic == PROJECT_MAGIC;
+    unsigned sectors = project ? PROJECT_SECTORS : 1;
+    int r = 0;
+    for (unsigned i = 0; !r && i < sectors; ++i)
+        r = fm1_flash_erase(address + i * FM1_FLASH_SECTOR_BYTES);
     if (!r)
-        r = fm1_flash_write(address, &record,
-                            record.header.magic == PROJECT_MAGIC ? sizeof record : sizeof record.header);
-    if (!r && record.header.magic == SETTINGS_MAGIC)
-        r = fm1_flash_write(address + offsetof(struct record, settings),
+        r = fm1_flash_write(address, &record.header, sizeof record.header);
+    if (!r && project)
+        r = fm1_flash_write(address + sizeof record.header, &record.project, sizeof record.project);
+    if (!r)
+        r = fm1_flash_write(address + (project ? sizeof record.header + sizeof record.project
+                                               : sizeof record.header),
                             &record.settings, sizeof record.settings);
     if (!r) {
         uint32_t commit = 0;
@@ -457,7 +450,9 @@ static int recover_staging(void)
     if (r)
         return r == GROOVE_PROJECT_EMPTY ? 0 : r;
     const struct header staged = record.header;
-    r = read_sector(staged.target);
+    unsigned destination = staged.target == SETTINGS_SECTOR ? SETTINGS_SECTOR
+                          : staged.target * PROJECT_SECTORS;
+    r = read_sector(destination);
     if (r < 0)
         return r;
     uint32_t d = record.header.generation - staged.generation;
@@ -465,41 +460,41 @@ static int recover_staging(void)
         return 0;
     r = read_sector(STAGING_SECTOR);
     return r ? (r == GROOVE_PROJECT_EMPTY ? FM1_FLASH_IO : r)
-             : program_record(staged.target);
+             : program_record(destination);
 }
 int groove_storage_prepare(void) { return recover_staging(); }
-/* Payload is already in record. Unchanged contents never erase Flash. */
+/* Payload is already in record. Compare before starting a Flash transaction. */
 static int write_record(unsigned target, uint32_t generation, unsigned had_save)
 {
     int r;
+    unsigned destination = target == SETTINGS_SECTOR ? SETTINGS_SECTOR : target * PROJECT_SECTORS;
     if (had_save) {
-        uint32_t magic;
-        r = fm1_flash_read(target * FM1_FLASH_SECTOR_BYTES, &magic, sizeof magic);
-        if (r)
-            return r;
-        unsigned begin = record.header.magic == PROJECT_MAGIC ? sizeof record.header
-                         : offsetof(struct record, settings);
+        uint32_t address = destination * FM1_FLASH_SECTOR_BYTES + sizeof record.header;
+        const uint8_t *payload = record.header.magic == PROJECT_MAGIC
+            ? (const uint8_t *)&record.project : (const uint8_t *)&record.settings;
+        unsigned bytes = record.header.magic == PROJECT_MAGIC
+            ? sizeof record.project + sizeof record.settings : sizeof record.settings;
         uint8_t chunk[64];
-        unsigned at = begin;
-        while (magic == record.header.magic && at < sizeof record) {
-            unsigned n = sizeof record - at;
+        unsigned at = 0;
+        while (at < bytes) {
+            unsigned n = bytes - at;
             if (n > sizeof chunk)
                 n = sizeof chunk;
-            r = fm1_flash_read(target * FM1_FLASH_SECTOR_BYTES + at, chunk, n);
+            r = fm1_flash_read(address + at, chunk, n);
             if (r)
                 return r;
-            if (memcmp(chunk, (const uint8_t *)&record + at, n))
+            if (memcmp(chunk, payload + at, n))
                 break;
             at += n;
         }
-        if (at == sizeof record)
+        if (at == bytes)
             return 0;
     }
     record.header.generation = generation + 1U;
     record.header.target = target;
     record.header.crc = checksum();
     r = program_record(STAGING_SECTOR);
-    return r ? r : program_record(target);
+    return r ? r : program_record(destination);
 }
 static void settings_mark(void)
 {
@@ -564,6 +559,8 @@ int groove_project_save_slot(unsigned slot)
     }
     record.header.magic = PROJECT_MAGIC;
     r = groove_arrangement_capture(&record.project);
+    if (!r && !groove_sections_project_valid(&record.project))
+        r = GROOVE_PROJECT_INVALID;
     if (!r)
         r = write_record(slot, generation, saved);
     if (!r) {
@@ -599,6 +596,8 @@ int groove_project_load_slot(unsigned slot)
     }
     if (!r) {
         r = apply_edit(&record.project, 0x82000U + slot);
+        if (!r)
+            groove_sections_project_restore(&record.project);
         if (!r && groove_tuning_apply)
             (void)groove_arrangement_tuning_apply(tables);
     }
@@ -626,7 +625,9 @@ int groove_project_import(const uint8_t *bytes, unsigned length)
             return GROOVE_PROJECT_INVALID;
         length = GROOVE_PROJECT_BYTES;
     }
-    if (!bytes || (length != sizeof record.project && length != GROOVE_PROJECT_LEGACY_BYTES))
+    unsigned old_format = length == GROOVE_PROJECT_BASE_BYTES ||
+                          length == GROOVE_PROJECT_LEGACY_BYTES;
+    if (!bytes || (length != sizeof record.project && !old_format))
         return GROOVE_PROJECT_INVALID;
     memmove(&record.project, bytes, length);
     if (length == GROOVE_PROJECT_LEGACY_BYTES) {
@@ -634,10 +635,14 @@ int groove_project_import(const uint8_t *bytes, unsigned length)
         record.project.sequence.version = 4;
         groove_project_arp_defaults(&record.project);
     }
-    if (!groove_project_valid(&record.project))
+    if (old_format)
+        groove_sections_project_defaults(&record.project);
+    if (!groove_project_valid(&record.project) ||
+        !groove_sections_project_valid(&record.project))
         return GROOVE_PROJECT_INVALID;
     int r = apply_edit(&record.project, 0x83000U);
     if (!r) {
+        groove_sections_project_restore(&record.project);
         if (tuned && groove_tuning_apply)
             (void)groove_arrangement_tuning_apply(block.t);
         else
@@ -669,8 +674,13 @@ int groove_factory_load(unsigned index)
 {
     int r = groove_factory_build(index, &record.project);
     if (r) return r;
+    groove_sections_project_defaults(&record.project);
     r = apply_edit(&record.project, 0x84000U + index);
-    if (!r) { tuning_zero(); groove_project_touch(); }
+    if (!r) {
+        groove_sections_project_restore(&record.project);
+        tuning_zero();
+        groove_project_touch();
+    }
     return r;
 }
 /* BLE MIDI follows the radio master switch. Ignore the old separate MIDI-off
@@ -779,6 +789,7 @@ int groove_settings_track(unsigned track, unsigned parameter, int delta)
 int groove_settings_status(void) { return settings_result; }
 void groove_project_init(void)
 {
+    groove_sections_init();
     memset(&settings, 0, sizeof settings);
     groove_midi_defaults(&settings.midi);
     memcpy(project_name, "UNTITLED    ", 12);

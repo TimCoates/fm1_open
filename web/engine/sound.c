@@ -1791,7 +1791,8 @@ static const fm1_param_t *preset_parameter(unsigned type, unsigned index)
 }
 __attribute__((cold, minsize)) int groove_project_valid(const struct groove_project *p)
 {
-    if (!p || p->tempo < 30 || p->tempo > 300 || !groove_sequence_valid(p))
+    if (!p || p->tempo < 30 || p->tempo > 300 || !groove_sequence_valid(p) ||
+        !groove_sections_project_valid(p))
         return 0;
     for (unsigned i = 0; i < sizeof p->name; ++i)
         if (p->name[i] < 32 || p->name[i] > 126)
@@ -1901,6 +1902,7 @@ __attribute__((cold, minsize)) int groove_project_capture(struct groove_project 
         p->arp[t][1] = arpeggio[t].swing | (arpeggio[t].hold << 6) |
             (arpeggio[t].enabled << 7);
     }
+    groove_sections_project_capture(p);
     fm1_web_resume();
     return 0;
 }
@@ -2085,6 +2087,7 @@ __attribute__((cold, minsize)) static int project_apply(const struct groove_proj
     }
     audio_reset();
     groove_sequence_restore(p);
+    groove_sections_project_restore(p);
     for (unsigned t = 0; t < GROOVE_TRACKS; ++t)
         if (normal & (1U << t)) groove_edit_track_reset(t);
     groove_effects_restore(p->effects);

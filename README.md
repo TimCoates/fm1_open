@@ -9,18 +9,186 @@ Use the workbench to update firmware, preview the instrument and manage projects
 ## V14 features
 
 - **DX7 library:** 128 voices in four groups of 32, with the M-VAVE FM1 original V15 factory voices and order. Saved user banks take priority. DX7 single-voice and 32-voice bank SysEx import/export is supported; extension parameters are not handled. Changing the library does not change patches already saved in projects.
-- **Track roles:** on SEQ **8/8 TRACK ROLE**, K1 selects NORMAL, PLAY or OFF; K2 selects input MIDI channel 1–16. PLAY retains the track's timbre and held notes across project changes. MUTE/SOLO use the existing controls, with independent NORMAL and PLAY solo groups. PLAY timbre edits are not saved with projects: export a timbre file, or save DX7 voices to the independent library.
+- **Track roles:** on SEQ **8/9 TRACK ROLE**, K1 selects NORMAL, PLAY or OFF; K2 selects input MIDI channel 1–16. PLAY retains the track's timbre and held notes across project changes. MUTE/SOLO use the existing controls, with independent NORMAL and PLAY solo groups. PLAY timbre edits are not saved with projects: export a timbre file, or save DX7 voices to the independent library.
 - **Step recording:** with the track set to NORMAL, press REC while stopped and play notes. Releasing all played keys advances to the next step, including DRUM 808 and SAMPLER. Overlapping notes share a step; during playback, REC records in time. PLAY tracks are for live performance and do not record notes.
-- **Sections and chains:** each track has A, B and C sections with the existing 16/32/48/64-step loop length shared by its sections. New sections clone the selected section. On SEQ **9/9 SECTIONS / CHAIN**, K1 selects the edit section, K2 the chain slot, K3 the slot's section, and K4 its repeat count (1–16). The long-press SEQ menu adds, removes and copies sections, inserts/removes chain slots, and cycles SINGLE, LOOP and HOLD modes. Active and next sections are shown while playing; transitions occur at the end of the configured loop.
+- **Sections and chains:** each track can have up to three sections, A, B and C, and a chain that sets their playback order. See [Steps, pages, sections and chains](#steps-pages-sections-and-chains) for a beginner's guide.
 - **Tempo and delay:** internal tempo is 30–300 BPM. Tap Tempo is available on the workbench, with SEQ on the FX DELAY page, or with HOME held while tapping SEQ elsewhere. Delay supports tempo synchronization and fixed times of about 30–2040 ms.
+
+## Steps, pages, sections and chains
+
+The sequencer can play a repeating pattern on each of the eight tracks. A
+track might contain a bass line, for example, while another contains drums.
+Each track has its own sections, length and chain, so a change to track 1
+does not change the chain on track 2.
+
+### From a step to a section
+
+These are the building blocks, from smallest to largest:
+
+1. **Step:** one position where a note or drum hit can be placed. At the
+   normal sequencer rate, a step is a sixteenth note: four steps make one
+   quarter-note beat. A step can also be empty.
+2. **Pattern page:** 16 consecutive steps. In 4/4 time, that is four beats,
+   or one bar. The four possible pages cover steps **1–16**, **17–32**,
+   **33–48** and **49–64**.
+3. **Section:** one version of a track's pattern, named **A**, **B** or
+   **C**. A section plays for the track's selected length: 1, 2, 3 or 4
+   pattern pages (16, 32, 48 or 64 steps).
+4. **Chain:** a playlist of sections for one track. Its entries, called
+   **slots**, say which section to play and how many times to play it.
+
+For example, with a two-page length, section A contains steps 1–32. Section B
+also contains steps 1–32, but can have different notes. A chain can play A
+twice and then B once: that is six pattern pages in total.
+
+**Pattern pages are not the same as SEQ menu pages.** The 16-step ranges
+above are parts of the music. Labels such as **3/9 RHYTHM/REC** and
+**9/9 SECTIONS / CHAIN** are screens containing controls.
+
+### Set the track's pattern length
+
+1. Press **SEQ** and use **SELECT** to choose a track.
+2. Turn **ALGORITHM** to SEQ **3/9 RHYTHM/REC**.
+3. Turn **K4 LENGTH** to 16, 32, 48 or 64 steps.
+
+All sections on that track share this length; you cannot set A to 16 steps
+and B to 32 on the same track. A different track can have a different length.
+While playing, a length change is applied at that track's next loop start;
+while stopped, it applies immediately. Shortening a pattern hides the later
+steps rather than clearing them.
+
+Use **OCT− / OCT+** on the SEQ screen to move between the available 16-step
+pattern pages. The 16 white keys correspond to the steps on the displayed
+page. On SEQ **1/9 BASIC**, with recording off, pressing a white key toggles
+its step on or off.
+
+### Add and edit sections
+
+A new track starts with **A**. Add B and then C when you want variations;
+there can be at most three sections per track.
+
+1. Stop playback, press **SEQ**, and select the track with **SELECT**.
+2. Turn **ALGORITHM** to **9/9 SECTIONS / CHAIN**. **K1 EDIT SEC** selects
+   the section to edit; initially, only A is available.
+3. Hold **SEQ** to open the actions menu. Turn **SELECT** to **ADD SECTION**
+   and press **SAVE once**.
+4. The new section is selected for editing. It starts as a copy of the
+   previously selected section, so you can change a few steps rather than
+   build a variation from scratch.
+5. Press **SEQ** to return to the sequencer. To choose another edit section,
+   turn **ALGORITHM** back to **9/9** and use **K1**.
+
+If A was the only section, the first addition creates B; another addition
+creates C. **ADD SECTION** does not ask for a second confirmation: pressing
+SAVE twice can add both B and C. **COPY SECTION** in the same menu also
+creates a new section from the selected one; it does not overwrite an
+existing section, and needs a free section position.
+
+To delete a section, select it with K1, hold SEQ, choose **REMOVE SECTION**
+and press SAVE twice to confirm. A cannot be removed. If B is removed while C
+exists, C becomes B. Chain entries referring to the removed section are
+changed to A; check the chain afterward.
+
+### Chains and slots
+
+A **chain** is an ordered list, like a playlist. Each **slot** is one entry
+in that list, not a step or a pattern page. A slot contains a section letter
+and a repeat count from 1 to 16. The count is the number of **whole section
+plays**, including the first play. A track's chain can have up to 16 slots;
+it need not use them all.
+
+On SEQ **9/9 SECTIONS / CHAIN**:
+
+| Control | Meaning |
+|---|---|
+| **K1 EDIT SEC** | Which existing section receives step edits. This does not select a chain slot. |
+| **K2 CHAIN SLOT** | Which playlist entry you are inspecting or editing. `1/16` means position 1 of a possible 16, not that 16 entries exist. |
+| **K3 SLOT SEC** | Which existing section the selected slot plays. |
+| **K4 REPEATS** | How many times that slot plays its section before advancing. |
+
+For example, with a two-page section length:
+
+| Slot | Section | Repeats | Result |
+|---|---|---:|---|
+| 1 | A | 2 | Play both pages of A twice: four pages. |
+| 2 | B | 1 | Play both pages of B once: two pages. |
+
+In LOOP mode, the resulting order is **A, A, B, A, A, B, ...**. One slot
+can therefore represent several section plays; a chain can also contain
+multiple slots referring to the same section.
+
+To add the next slot, select its position with K2 and turn K3 to assign a
+section. Slots must be added in order: you cannot skip directly from slot 1
+to slot 4. Alternatively, hold SEQ and choose **INSERT CHAIN SLOT**: it
+inserts the currently selected edit section before the selected slot, or at
+the end if the next empty position is selected. Use **REMOVE CHAIN SLOT** to
+remove the selected entry; press SAVE twice to confirm. Later entries move
+forward to close the gap. These actions change the playlist, not the section
+patterns themselves.
+
+### Chain modes
+
+The mode controls what happens to the playlist. Hold **SEQ**, choose
+**CYCLE CHAIN MODE**, and press **SAVE once** to advance to the next mode.
+Press SAVE again to continue cycling. The menu item shows the current mode in
+brackets; it is also shown at the top of SEQ 9/9.
+
+| Mode | Behavior | Example with slots A × 1, B × 1 |
+|---|---|---|
+| **SINGLE** | Repeat the active section rather than advance through the chain. On playback start, the first slot determines the starting section; with an empty chain, it is A. | A, A, A, ... |
+| **LOOP** | Play each slot in order, then return to the first slot. | A, B, A, B, ... |
+| **HOLD** | Play each slot in order, then keep repeating the final section. | A, B, B, B, ... |
+
+If SINGLE is selected while a section is already playing, that active
+section is the one repeated. The slot repeat counts control advancement in
+LOOP and HOLD; SINGLE keeps repeating its active section.
+
+### Try an A/B loop
+
+Starting with a track containing only A and its default one-slot chain:
+
+1. Stop playback, select the track, and set its length to **16 steps** on
+   SEQ 3/9. Make a few steps in A on SEQ 1/9.
+2. Hold SEQ, choose **ADD SECTION**, and press SAVE once. B is created as a
+   copy of A and selected for editing.
+3. Press SEQ to return, then change a few steps to make B different.
+4. Turn ALGORITHM to **9/9**. Set **K2 CHAIN SLOT** to `2/16`; turn
+   **K3 SLOT SEC** to B. This adds the second slot. Leave **K4 REPEATS** at
+   1; the default first slot is A with one repeat.
+5. Hold SEQ, choose **CYCLE CHAIN MODE**, and press SAVE until it shows
+   **(LOOP)**. Press SEQ to return, then press **PLAY**.
+
+You should hear one 16-step page of A, then one of B, repeating. To hear
+**A, A, B, B**, set each slot's K4 repeat count to 2. To hear **A, B, B,
+B, ...**, leave both counts at 1 and choose HOLD instead.
+
+### What is playing, and what am I editing?
+
+On SEQ 9/9, the top line shows **EDIT**, **PLAY** and **NEXT**:
+
+- **EDIT** is the section selected by K1 for step edits.
+- **PLAY** is the active section.
+- **NEXT** is the section planned for the next section boundary. It can be
+  the same letter when a section is repeating.
+
+These can differ. Selecting B for editing does not by itself put B in the
+chain or make it play. While playback runs, the step display follows the
+playing section; stop playback to inspect the selected edit section. Section
+changes occur at the end of the track's full configured length, not after
+every 16-step page unless the length is 16. Tracks with different lengths
+can therefore change sections at different times.
+
+Sections and chains are part of the project. Save the project when you want
+to keep your changes, and export a backup before updating firmware; see
+[Updates and compatibility](#updates-and-compatibility).
 
 ## MIDI
 
 FM1 accepts DIN, USB and BLE MIDI input, with USB/BLE output. Default input channels 1–7 address tracks 1–7; channel 10 addresses track 8. Change each input channel on TRACK ROLE.
 
-- **5/8 SYNC / LOOP:** select internal or external clock, tempo, loop length and clock input.
-- **6/8 MIDI TRACK:** select SEQ/ARP LOCAL, BOTH or MIDI output, output channel, output ports and physical KEY OUT.
-- **7/8 MIDI ROUTING:** configure LOCAL, CLK OUT and MIDI Thru. For DAW monitoring with Local Off, enable KEY OUT and select the output ports.
+- **5/9 SYNC / LOOP:** select internal or external clock, tempo, loop length and clock input.
+- **6/9 MIDI TRACK:** select SEQ/ARP LOCAL, BOTH or MIDI output, output channel, output ports and physical KEY OUT.
+- **7/9 MIDI ROUTING:** configure LOCAL, CLK OUT and MIDI Thru. For DAW monitoring with Local Off, enable KEY OUT and select the output ports.
 
 MIDI preferences are saved independently of projects. The browser simulator previews these settings without sending performance MIDI to external ports; configure the instrument on its panel. MIDI Clock, Start, Continue, Stop and Song Position Pointer input are supported. Clock loss stops synchronized playback.
 

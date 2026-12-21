@@ -152,6 +152,7 @@ static const char *const actions[] = {"STEP DETAILS", "RHYTHM / RECORD", "COPY S
     "REPEAT TO 32", "REPEAT TO 48", "REPEAT TO 64", "UNDO / REDO", "COPY TIMBRE", "PASTE TIMBRE",
     "DX7 PATCH NAME", "BLUETOOTH / CLOCK", "STOP ALL / REWIND", "ADD SECTION", "REMOVE SECTION",
     "COPY SECTION", "REMOVE CHAIN SLOT", "INSERT CHAIN SLOT", "CYCLE CHAIN MODE"};
+static const char *const chain_mode_names[] = {"SINGLE", "LOOP", "HOLD"};
 enum { ACTION_COUNT = sizeof actions / sizeof actions[0] };
 static unsigned source_preview, action, action_confirm, tone_clip_ready;
 static struct groove_preset tone_clip;
@@ -644,8 +645,7 @@ static __attribute__((noinline)) void steps(const struct groove_view *v)
             status[13] = (char)('A' + v->active_section);
             status[21] = (char)('A' + v->next_section);
             text(30, 35, status, 1, ACCENT, BACK);
-            static const char *const modes[] = {"SINGLE", "LOOP", "HOLD"};
-            text(174, 35, modes[v->chain_mode], 1, AMBER, BACK);
+            text(174, 35, chain_mode_names[v->chain_mode], 1, AMBER, BACK);
         } else text(30, 35,
              groove_pad_count(track) != 0                ? groove_pad_name(track, drum)
              : groove_source_type(track) == GROOVE_303   ? "303 STEPS"
@@ -1322,6 +1322,8 @@ static __attribute__((noinline)) void edit_page_draw(unsigned visible)
         for (unsigned i = 0; i < 3; ++i) sig = sig * 33U + groove_sequence_setting(i);
         sig = sig * 33U + groove_sequence_count_in();
         sig = sig * 33U + frame_views[track].volume;
+        if (visible == ACTIONS)
+            sig = sig * 33U + frame_views[track].chain_mode;
         if (notice) sig = signature(sig, notice, (unsigned)strlen(notice));
         if (visible == FM_QUICK) {
             sig = signature(sig, frame_patch, 156);
@@ -1359,7 +1361,15 @@ static __attribute__((noinline)) void edit_page_draw(unsigned visible)
             unsigned at = first + i, y = 57 + i * 19;
             uint16_t bg = at == action ? PANEL : BACK;
             paint_fill(6, y, 228, 17, bg);
-            text(10, y + 5, actions[at], 1, at == action ? ACCENT : DIM, bg);
+            if (at == ACTION_COUNT - 1) {
+                char label[32];
+                strcpy(label, actions[at]);
+                strcat(label, " (");
+                strcat(label, chain_mode_names[frame_views[track].chain_mode]);
+                strcat(label, ")");
+                text(10, y + 5, label, 1, at == action ? ACCENT : DIM, bg);
+            } else
+                text(10, y + 5, actions[at], 1, at == action ? ACCENT : DIM, bg);
         }
         text(8, 213, notice ? notice : "SELECT ACTION  SAVE EXECUTE", 1, TEXT, BACK);
         text(8, 231, action_confirm ? "SAVE CONFIRM   HOME CANCEL" : "PRESETS STEP  OCT PAGE  SAVE DO", 1, DIM, BACK);
